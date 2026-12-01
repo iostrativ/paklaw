@@ -1,0 +1,35 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+.env
+.env.*
+!.env.example
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node
+node_modules/
+apps/web/.next/
+apps/web/out/
+coverage/
+
+# Local corpus and generated downloads
+/data/raw/
+/data/extracted/
+/downloads/
+
+# Project documentation (per request)
+/docs/
+
+# Local scratch files and logs
+temp_*.py
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

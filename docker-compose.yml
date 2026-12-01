@@ -1,0 +1,22 @@
+version: '3.9'
+
+services:
+  db:
+    image: ankane/pgvector:latest
+    container_name: paklaw_postgres
+    environment:
+      - POSTGRES_USER=legal
+      - POSTGRES_PASSWORD=local_dev_password
+      - POSTGRES_DB=legal_rights
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "legal"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  pgdata:
