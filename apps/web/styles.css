@@ -66,6 +66,34 @@ button {
   --warning-ink: #e2c992;
 }
 
+/* Theme switch wipe: the new palette sweeps across the page like a curtain
+   being pulled from one side to the other, while the page itself stays fully
+   visible. Uses the View Transitions API; browsers without support fall back
+   to the plain fade transition on .app-shell. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+html[data-theme-wipe="ltr"]::view-transition-new(root) {
+  animation: theme-wipe-ltr 420ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+html[data-theme-wipe="rtl"]::view-transition-new(root) {
+  animation: theme-wipe-rtl 420ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+
+@keyframes theme-wipe-ltr {
+  from { clip-path: inset(0 100% 0 0); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
+@keyframes theme-wipe-rtl {
+  from { clip-path: inset(0 0 0 100%); }
+  to { clip-path: inset(0 0 0 0); }
+}
+
 .topbar {
   width: min(100% - 64px, 1184px);
   height: 74px;

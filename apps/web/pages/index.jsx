@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Head from 'next/head';
+import { flushSync } from 'react-dom';
 
 const API_URL = process.env.NEXT_PUBLIC_API_BASE_URL || 'http://127.0.0.1:8002';
 const HISTORY_STORAGE_KEY = 'paklaw-conversations-v1';
@@ -112,7 +113,7 @@ function QuestionComposer({ value, onChange, onSubmit, loading, variant = 'welco
   }, [value, resizeTextarea]);
 
   function handleKeyDown(event) {
-    if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
       onSubmit(value);
     }
@@ -142,7 +143,7 @@ function QuestionComposer({ value, onChange, onSubmit, loading, variant = 'welco
       />
       <div className="composer-bottom">
         <span id={`composer-hint-${variant}`} className="composer-hint">
-          <span className="keyboard-hint">Ctrl + Enter</span> to ask
+          <span className="keyboard-hint">Shift + Enter</span> for a new line
         </span>
         <button
           className="send-button"
@@ -554,14 +555,29 @@ export default function Home() {
 
   const closeSourcePanel = useCallback(() => setSelectedSource(null), []);
 
-  function toggleTheme() {
-    const nextTheme = theme === 'light' ? 'dark' : 'light';
+  function applyTheme(nextTheme) {
     setTheme(nextTheme);
     try {
       window.localStorage.setItem('paklaw-theme', nextTheme);
     } catch {
       setHistoryError('The appearance preference could not be saved in this browser.');
     }
+  }
+
+  function toggleTheme() {
+    const nextTheme = theme === 'light' ? 'dark' : 'light';
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const supportsViewTransitions = typeof document.startViewTransition === 'function';
+    if (!supportsViewTransitions || reduceMotion) {
+      applyTheme(nextTheme);
+      return;
+    }
+    // Wipe direction alternates with the toggle direction, like pulling the
+    // curtain back the other way. The page stays fully visible throughout.
+    document.documentElement.dataset.themeWipe = nextTheme === 'dark' ? 'ltr' : 'rtl';
+    document.startViewTransition(() => {
+      flushSync(() => applyTheme(nextTheme));
+    });
   }
 
   function scrollToLatest() {
