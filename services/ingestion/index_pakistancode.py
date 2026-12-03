@@ -51,7 +51,12 @@ TARGETS = (
     ("oil and gas regulatory authority amendment ordinance 2026", "Oil and Gas Regulatory Authority (Amendment) Ordinance, 2026"),
 )
 SECTION_HEADING = re.compile(
-    r"^\s*\W*(\d+[A-Za-z]?|[lLI])(?:\.\s*|,\s+(?=[A-Z]))(.*?)\s*$"
+    r"^\s*\W*(?:\d+\[)?(\d+[A-Za-z]?|[lLI])(?:\.\s*|,\s+(?=[A-Z]))(.*?)\s*$"
+)
+SCHEDULE_HEADING = re.compile(
+    r"^\s*(?:THE\s+)?(?:(?:FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|"
+    r"NINTH|TENTH|ELEVENTH|TWELFTH|THIRTEENTH|FOURTEENTH|FIFTEENTH|"
+    r"\d+|[IVXLCDM]+)\s+)?SCHEDULE(?:\s|$|[._:—-]).*$",
 )
 FORMAL_INSTRUMENT = re.compile(
     r"^\s*[*\d ]*(?:ACT|ORDINANCE|ORDER)\s+NO\.?\s+[A-Z0-9IVXLCM-]+(?:\s+OF\s+\d{4})?\s*$",
@@ -61,6 +66,10 @@ VECTOR_DIMENSION = 2000
 EMBEDDING_BATCH_SIZE = 24
 EMBEDDING_MAX_RETRIES = 4
 MAX_CHUNK_CHARS = 2400
+REFRESH_REVIEW_TITLE_MARKERS = {
+    "coasting-vessels act": "OCR-derived section boundaries need manual verification.",
+    "estacode": "Compiled reference text needs source-boundary review before rebuilding.",
+}
 
 
 @dataclass(frozen=True)
@@ -258,6 +267,7 @@ def parse_provisions(text: str, title: str) -> List[Provision]:
     current_heading = ""
     current_lines: List[str] = []
     current_start = 0
+    in_schedule = False
 
     def save_current():
         if current_number is None:
@@ -276,6 +286,21 @@ def parse_provisions(text: str, title: str) -> List[Provision]:
             candidates[current_number] = (current_start, section_text, heading[:200])
 
     for line_index, line in enumerate(lines[start:], start):
+        if not in_schedule and SCHEDULE_HEADING.match(line):
+            save_current()
+            current_number = "schedule"
+            current_heading = line.strip() or "Schedule"
+            current_lines = [line.strip()]
+            current_start = line_index
+            in_schedule = True
+            continue
+        if in_schedule:
+            current_lines.append(line)
+            continue
+        if re.match(r"^\s*\(\s*\d+\.\d+\b", line):
+            if current_number is not None:
+                current_lines.append(line)
+            continue
         match = SECTION_HEADING.match(line)
         if not match and re.fullmatch(r"\s*[lLI]\s*", line):
             following_heading = next(
@@ -299,8 +324,34 @@ def parse_provisions(text: str, title: str) -> List[Provision]:
                         current_lines.append(line)
                     continue
                 number = "1"
+            if len(number) >= 4 and number.isdigit():
+                if current_number is not None:
+                    current_lines.append(line)
+                continue
+            heading_preview = match.group(2).strip()
+            if not heading_preview:
+                heading_preview = next(
+                    (candidate.strip() for candidate in lines[line_index + 1:] if candidate.strip()),
+                    "",
+                )
+            comma_heading = re.match(r"^\s*\W*\d+[A-Za-z]?,\s+", line)
+            if re.match(r"^\((?:seal|signature)(?:\.)?\)(?:\s|$)", heading_preview, re.IGNORECASE) or (
+                comma_heading
+                and (
+                    re.match(r"^(?:Pakistan Penal Code|Ext\.|Pt\.|Art\.|Sch\.|Schedule\b)", heading_preview, re.IGNORECASE)
+                    or re.search(r"\b(?:road|line|street)\s*,", heading_preview, re.IGNORECASE)
+                )
+            ) or re.match(r"^\W*(?:omitted|repealed)\b", heading_preview, re.IGNORECASE):
+                if current_number is not None:
+                    current_lines.append(line)
+                continue
+            amendment_clause = re.match(
+                r"^\W*(?:amendment|insertion|substitution)\b",
+                current_heading,
+                re.IGNORECASE,
+            )
             if (
-                "amendment" in title.casefold()
+                amendment_clause
                 and re.fullmatch(r"\d+[A-Za-z]", number)
                 and current_number is not None
             ):
@@ -319,10 +370,15 @@ def parse_provisions(text: str, title: str) -> List[Provision]:
     for number, (position, section_text, heading) in sorted(
         candidates.items(), key=lambda item: item[1][0]
     ):
-        provision_id = f"pakistancode:{_slug(title)}:section:{number}"
+        provision_id = (
+            f"pakistancode:{_slug(title)}:schedule"
+            if number == "schedule"
+            else f"pakistancode:{_slug(title)}:section:{number}"
+        )
         chunks = _split_long_text(section_text)
+        context_label = heading if number == "schedule" else f"Section {number}: {heading}"
         contextual_chunks = tuple(
-            f"{title}\nSection {number}: {heading}\n{chunk}".strip()
+            f"{title}\n{context_label}\n{chunk}".strip()
             for chunk in chunks
         )
         provisions.append(Provision(
@@ -460,6 +516,144 @@ def _embed_provisions(provisions: Sequence[Provision], base_url: str, api_key: s
     return flat_chunks, vectors
 
 
+def _insert_provisions_and_chunks(
+    cursor,
+    version_id: int,
+    record: SourceRecord,
+    provisions: Sequence[Provision],
+    flat_chunks: Sequence[str],
+    vectors: Sequence[Sequence[float]],
+) -> None:
+    provision_rows = [
+        (
+            version_id,
+            item.provision_id,
+            item.heading,
+            item.text,
+            record.extraction_confidence,
+        )
+        for item in provisions
+    ]
+    inserted_provisions = execute_values(
+        cursor,
+        """INSERT INTO provisions
+           (document_version_id, provision_id, heading, text, extraction_confidence)
+           VALUES %s RETURNING id, provision_id""",
+        provision_rows,
+        template="(%s, %s, %s, %s, %s)",
+        page_size=500,
+        fetch=True,
+    )
+    provision_ids = {provision_id: row_id for row_id, provision_id in inserted_provisions}
+    chunk_rows = []
+    index = 0
+    for provision in provisions:
+        db_provision_id = provision_ids[provision.provision_id]
+        for _chunk in provision.chunks:
+            vector_text = "[" + ",".join(f"{value:.8f}" for value in vectors[index]) + "]"
+            chunk_rows.append((db_provision_id, flat_chunks[index], vector_text))
+            index += 1
+    execute_values(
+        cursor,
+        """INSERT INTO chunks (provision_id, chunk_text, embedding_reduced)
+           VALUES %s""",
+        chunk_rows,
+        template="(%s, %s, %s::vector)",
+        page_size=32,
+    )
+
+
+def _existing_version_matches(
+    connection,
+    record: SourceRecord,
+    provisions: Sequence[Provision],
+) -> bool:
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """SELECT dv.id, d.title
+               FROM document_versions dv
+               JOIN documents d ON d.id = dv.document_id
+               WHERE dv.checksum = %s
+               ORDER BY dv.id LIMIT 1""",
+            (record.checksum,),
+        )
+        version = cursor.fetchone()
+        if not version:
+            return False
+        version_id, title = version
+        if title != record.title:
+            raise RuntimeError(f"Checksum for {record.filename} is already linked to a different title.")
+        cursor.execute(
+            """SELECT p.provision_id, p.heading, p.text, c.chunk_text
+               FROM provisions p
+               LEFT JOIN chunks c ON c.provision_id = p.id
+               WHERE p.document_version_id = %s
+               ORDER BY p.provision_id, c.id""",
+            (version_id,),
+        )
+        stored = {}
+        for provision_id, heading, text, chunk_text in cursor.fetchall():
+            stored.setdefault(provision_id, [heading, text, []])
+            if chunk_text is not None:
+                stored[provision_id][2].append(chunk_text)
+        expected = {
+            provision.provision_id: [provision.heading, provision.text, list(provision.chunks)]
+            for provision in provisions
+        }
+        return stored == expected
+    finally:
+        cursor.close()
+
+
+def _refresh_indexed_source(
+    connection,
+    record: SourceRecord,
+    provisions: Sequence[Provision],
+    flat_chunks: Sequence[str],
+    vectors: Sequence[Sequence[float]],
+) -> str:
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            """SELECT dv.id, dv.document_id, d.title
+               FROM document_versions dv
+               JOIN documents d ON d.id = dv.document_id
+               WHERE dv.checksum = %s
+               ORDER BY dv.id LIMIT 1""",
+            (record.checksum,),
+        )
+        version = cursor.fetchone()
+        if not version:
+            raise RuntimeError(f"Cannot refresh missing indexed version for {record.title}.")
+        version_id, document_id, title = version
+        if title != record.title:
+            raise RuntimeError(f"Checksum for {record.filename} is already linked to a different title.")
+        cursor.execute(
+            """DELETE FROM chunks c USING provisions p
+               WHERE c.provision_id = p.id AND p.document_version_id = %s""",
+            (version_id,),
+        )
+        cursor.execute(
+            "DELETE FROM provisions WHERE document_version_id = %s",
+            (version_id,),
+        )
+        _insert_provisions_and_chunks(
+            cursor, version_id, record, provisions, flat_chunks, vectors
+        )
+        cursor.execute(
+            "UPDATE documents SET ingest_status = 'INDEXED' WHERE id = %s",
+            (document_id,),
+        )
+        connection.commit()
+        return "refreshed"
+    except Exception:
+        connection.rollback()
+        raise
+    finally:
+        cursor.close()
+
+
 def _index_source(connection, source_id: int, record: SourceRecord, provisions: Sequence[Provision],
                   flat_chunks: Sequence[str], vectors: Sequence[Sequence[float]]) -> str:
     cursor = connection.cursor()
@@ -526,42 +720,8 @@ def _index_source(connection, source_id: int, record: SourceRecord, provisions: 
             )
             version_id = cursor.fetchone()[0]
 
-        provision_rows = [
-            (
-                version_id,
-                item.provision_id,
-                item.heading,
-                item.text,
-                record.extraction_confidence,
-            )
-            for item in provisions
-        ]
-        inserted_provisions = execute_values(
-            cursor,
-            """INSERT INTO provisions
-               (document_version_id, provision_id, heading, text, extraction_confidence)
-               VALUES %s RETURNING id, provision_id""",
-            provision_rows,
-            template="(%s, %s, %s, %s, %s)",
-            page_size=500,
-            fetch=True,
-        )
-        provision_ids = {provision_id: row_id for row_id, provision_id in inserted_provisions}
-        chunk_rows = []
-        index = 0
-        for provision in provisions:
-            db_provision_id = provision_ids[provision.provision_id]
-            for _chunk in provision.chunks:
-                vector_text = "[" + ",".join(f"{value:.8f}" for value in vectors[index]) + "]"
-                chunk_rows.append((db_provision_id, flat_chunks[index], vector_text))
-                index += 1
-        execute_values(
-            cursor,
-            """INSERT INTO chunks (provision_id, chunk_text, embedding_reduced)
-               VALUES %s""",
-            chunk_rows,
-            template="(%s, %s, %s::vector)",
-            page_size=32,
+        _insert_provisions_and_chunks(
+            cursor, version_id, record, provisions, flat_chunks, vectors
         )
         cursor.execute(
             "UPDATE documents SET ingest_status = 'INDEXED' WHERE id = %s",
@@ -579,6 +739,7 @@ def _index_source(connection, source_id: int, record: SourceRecord, provisions: 
 def index_pakistancode(
     dry_run: bool = False,
     all_eligible: bool = False,
+    refresh_changed: bool = False,
     downloads_manifest: Path = Path("data/manifests/downloads.csv"),
     extraction_manifest: Path = Path("data/manifests/extracted.csv"),
     extracted_dir: Path = Path("data/extracted/pakistancode"),
@@ -606,7 +767,10 @@ def index_pakistancode(
         "eligible": len(records),
         "selected": len(parsed),
         "indexed": 0,
+        "refreshed": 0,
         "already_indexed": 0,
+        "refresh_required": 0,
+        "refresh_review_required": 0,
         "provisions": 0,
         "chunks": 0,
         "repealed": sum(record.repealed for record, _ in parsed),
@@ -620,7 +784,35 @@ def index_pakistancode(
             print(f"{record.title}: {len(provisions)} sections, {chunk_count} chunks, under review")
 
     if dry_run:
+        if refresh_changed:
+            from dotenv import load_dotenv
+
+            load_dotenv(Path(".env"))
+            connection = _database_connection()
+            try:
+                cursor = connection.cursor()
+                try:
+                    cursor.execute("SET TRANSACTION READ ONLY")
+                finally:
+                    cursor.close()
+                for record, provisions in parsed:
+                    if _existing_version_status(connection, record) == "already_indexed" and not _existing_version_matches(
+                        connection, record, provisions
+                    ):
+                        counts["refresh_required"] += 1
+                        if any(marker in record.title.casefold() for marker in REFRESH_REVIEW_TITLE_MARKERS):
+                            counts["refresh_review_required"] += 1
+            finally:
+                connection.rollback()
+                connection.close()
         print(
+            f"Dry run: {counts['eligible']} eligible PDFs; {counts['selected']} parseable documents, "
+            f"{counts['provisions']} sections, {counts['chunks']} chunks; "
+            f"{counts['repealed']} explicitly repealed titles and "
+            f"{counts['parse_review_required']} documents need parser review; "
+            f"{counts['refresh_required']} indexed versions differ from parser output "
+            f"({counts['refresh_review_required']} held for manual source-boundary review)."
+            if refresh_changed else
             f"Dry run: {counts['eligible']} eligible PDFs; {counts['selected']} parseable documents, "
             f"{counts['provisions']} sections, {counts['chunks']} chunks; "
             f"{counts['repealed']} explicitly repealed titles and "
@@ -659,6 +851,41 @@ def index_pakistancode(
         for document_index, (record, provisions) in enumerate(parsed, 1):
             status = _existing_version_status(connection, record)
             if status == "already_indexed":
+                if refresh_changed and not _existing_version_matches(connection, record, provisions):
+                    counts["refresh_required"] += 1
+                    review_marker = next(
+                        (
+                            marker for marker in REFRESH_REVIEW_TITLE_MARKERS
+                            if marker in record.title.casefold()
+                        ),
+                        None,
+                    )
+                    if review_marker:
+                        reason = REFRESH_REVIEW_TITLE_MARKERS[review_marker]
+                        _set_indexing_status(
+                            extraction_manifest,
+                            record.filename,
+                            "PARSER_REVIEW_REQUIRED",
+                            reason,
+                        )
+                        counts["refresh_review_required"] += 1
+                        print(f"  held for parser review: {record.title} ({reason})")
+                        continue
+                    print(f"Refreshing {document_index}/{len(parsed)}: {record.title}")
+                    flat_chunks, vectors = _embed_provisions(provisions, base_url, api_key, model)
+                    status = _refresh_indexed_source(
+                        connection, record, provisions, flat_chunks, vectors
+                    )
+                    counts[status] += 1
+                    _set_indexing_status(
+                        extraction_manifest,
+                        record.filename,
+                        "INDEXED",
+                        "Refreshed from checksum-verified Pakistan Code text; source remains under review and currentness has not been verified.",
+                    )
+                    indexing_status_by_filename[record.filename] = "INDEXED"
+                    print(f"  refreshed: {len(provisions)} sections, {len(flat_chunks)} chunks")
+                    continue
                 counts[status] += 1
                 if indexing_status_by_filename.get(record.filename) != "INDEXED":
                     _set_indexing_status(

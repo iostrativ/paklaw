@@ -4,7 +4,7 @@ Usage:
   python -m services.ingestion.cli discover [--limit N]
   python -m services.ingestion.cli download [--limit N]
   python -m services.ingestion.cli extract
-  python -m services.ingestion.cli index [--all-eligible] [--dry-run]
+  python -m services.ingestion.cli index [--all-eligible] [--dry-run] [--refresh-changed]
 """
 
 import argparse
@@ -57,6 +57,11 @@ def main():
         action="store_true",
         help="Index every checksum-verified TEXT_READY Pakistan Code PDF, not only the curated targets",
     )
+    index_parser.add_argument(
+        "--refresh-changed",
+        action="store_true",
+        help="Re-embed and transactionally replace indexed provisions that differ from current parser output",
+    )
     amendment_parser = subparsers.add_parser(
         "index-amendments",
         help="Index separately acquired National Assembly Gazette amendment instruments",
@@ -104,15 +109,18 @@ def main():
         counts = index_pakistancode(
             dry_run=args.dry_run,
             all_eligible=args.all_eligible,
+            refresh_changed=args.refresh_changed,
         )
         if not args.dry_run:
             print(
                 "Pakistan Code indexing: "
                 f"{counts['indexed']} indexed, "
+                f"{counts['refreshed']} refreshed, "
                 f"{counts['already_indexed']} already indexed; "
                 f"{counts['provisions']} sections and {counts['chunks']} chunks selected; "
                 f"{counts['repealed']} explicitly repealed titles retained as historical; "
-                f"{counts['parse_review_required']} documents need parser review."
+                f"{counts['parse_review_required']} documents need parser review; "
+                f"{counts['refresh_review_required']} changed sources held for manual review."
             )
     else:
         counts = index_national_assembly_amendments(dry_run=args.dry_run)

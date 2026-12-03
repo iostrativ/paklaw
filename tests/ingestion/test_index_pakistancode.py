@@ -130,6 +130,148 @@ Short title and commencement.—(1) This Act may be called the Example Act.
     assert "2002, the Board" in provisions[2].text
 
 
+def test_parse_provisions_keeps_lettered_sections_in_amendment_named_laws():
+    text = """ACT NO. I OF 1908
+1. Short title.—This Act may be called the Criminal Law Amendment Act.
+17. Penalties.—Whoever commits an offence shall be punished.
+17A. Investigation.—An officer may investigate the offence.
+"""
+
+    provisions = parse_provisions(text, "Criminal Law Amendment Act, 1908")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == [
+        "1",
+        "17",
+        "17A",
+    ]
+
+
+def test_parse_provisions_keeps_inserted_article_inside_amendment_clause():
+    text = """ACT NO. I OF 2025
+1. Short title.—This Ordinance may be called the Example Ordinance.
+2. Amendment of Article 1.—In the principal Order, for Article 1, the following shall be substituted.
+3. ° Insertion of Article 4A.—In the said Order, after Article 4, the following shall be inserted:
+4A, Track access.—For the purposes of this Article, track access means access to the rail network.
+4. Amendment of Article 2.—In the principal Order, Article 2 is amended.
+"""
+
+    provisions = parse_provisions(text, "Example (Amendment) Ordinance, 2025")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == [
+        "1",
+        "2",
+        "3",
+        "4",
+    ]
+    assert "Track access" in provisions[2].text
+
+
+def test_parse_provisions_ignores_four_digit_gazette_reference_years():
+    text = """ACT NO. I OF 1924
+1. Short title.—This Act may be called the Example Act.
+1937, Pt. I. p. 1499.
+2. Application.—This Act applies to the stated territory.
+"""
+
+    provisions = parse_provisions(text, "Example Act, 1924")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == [
+        "1",
+        "2",
+    ]
+
+
+def test_parse_provisions_ignores_forms_references_and_schedule_rows():
+    text = """ACT NO. I OF 1961
+1. Short title.—This Act may be called the Example Act.
+18.
+(Signature)
+510, Pakistan Penal Code.
+34, Lawrence Road, Lahore.
+(392.0 km) of a highway route.
+2. Application.—This Act applies to the stated territory.
+"""
+
+    provisions = parse_provisions(text, "Example Act, 1961")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == [
+        "1",
+        "2",
+    ]
+
+
+def test_parse_provisions_indexes_schedule_without_treating_its_items_as_sections():
+    text = """ACT NO. I OF 1972
+1. Short title.—This Ordinance may be called the Example Ordinance.
+2. Amendment of certain laws.—The laws in the Schedule are amended as specified.
+THE SCHEDULE
+[See section 2]
+1. In section 4, the words "old text" shall be omitted.
+81. In section 204, the following words shall be substituted.
+"""
+
+    provisions = parse_provisions(text, "Example Ordinance, 1972")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == [
+        "1",
+        "2",
+        "schedule",
+    ]
+    assert "81. In section 204" in provisions[2].text
+    assert provisions[2].chunks[0].startswith("Example Ordinance, 1972\nTHE SCHEDULE")
+
+
+def test_parse_provisions_does_not_treat_sentence_case_schedule_reference_as_heading():
+    text = """ACT NO. I OF 2020
+1. Short title.—This Act may be called the Example Act.
+second schedule to be triable.
+2. Application.—This Act applies throughout Pakistan.
+"""
+
+    provisions = parse_provisions(text, "Example Act, 2020")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == ["1", "2"]
+
+
+def test_parse_provisions_does_not_index_omitted_schedule_rows_as_sections():
+    text = """ACT NO. I OF 1990
+1. Short title.—This Act may be called the Example Act.
+[81.
+***] omitted
+[82.
+***] omitted
+2. Application.—This Act applies throughout Pakistan.
+"""
+
+    provisions = parse_provisions(text, "Example Act, 1990")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == ["1", "2"]
+
+
+def test_parse_provisions_strips_ocr_footnote_prefixes_from_section_numbers():
+    text = """ORDINANCE NO. XII OF 1972
+1. Short title and commencement.—This Ordinance may be called the Example Ordinance.
+2. Amendment of certain laws.—The laws in the Schedule are amended.
+1[3. Appeal to High Court in certain cases.—An appeal shall lie.
+4[4. Computation of period of limitation.—The period shall be excluded.
+5[5. Saving.—The pending proceedings shall continue.
+THE SCHEDULE
+[See section 2]
+1. In section 4, the words "old text" shall be omitted.
+"""
+
+    provisions = parse_provisions(text, "Example Ordinance, 1972")
+
+    assert [item.provision_id.rsplit(":", 1)[-1] for item in provisions] == [
+        "1",
+        "2",
+        "3",
+        "4",
+        "5",
+        "schedule",
+    ]
+
+
 def test_source_selection_requires_exact_target_title_and_ready_text(tmp_path):
     extracted_dir = tmp_path / "extracted"
     raw_dir = tmp_path / "raw"
