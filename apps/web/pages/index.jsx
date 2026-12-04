@@ -14,6 +14,16 @@ const EXAMPLE_QUESTIONS = [
   'How can I request information from a federal government department?',
 ];
 
+const JURISDICTIONS = [
+  'Punjab',
+  'Sindh',
+  'Khyber Pakhtunkhwa',
+  'Balochistan',
+  'Islamabad Capital Territory',
+  'Azad Jammu and Kashmir',
+  'Gilgit-Baltistan',
+];
+
 const TOPIC_CARDS = [
   {
     title: 'Constitution & rights',
@@ -98,7 +108,16 @@ function Icon({ name, size = 18 }) {
   );
 }
 
-function QuestionComposer({ value, onChange, onSubmit, loading, variant = 'welcome' }) {
+function QuestionComposer({
+  value,
+  onChange,
+  onSubmit,
+  loading,
+  jurisdiction,
+  onJurisdictionChange,
+  jurisdictionError,
+  variant = 'welcome',
+}) {
   const textareaRef = useRef(null);
 
   const resizeTextarea = useCallback(() => {
@@ -115,46 +134,66 @@ function QuestionComposer({ value, onChange, onSubmit, loading, variant = 'welco
   function handleKeyDown(event) {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      onSubmit(value);
+      onSubmit(value, jurisdiction);
     }
   }
 
   function handleSubmit(event) {
     event.preventDefault();
-    onSubmit(value);
+    onSubmit(value, jurisdiction);
   }
 
   return (
-    <form className={`composer composer-${variant}`} onSubmit={handleSubmit}>
-      <label className="visually-hidden" htmlFor={`question-${variant}`}>
-        Ask a question about Pakistani law
-      </label>
-      <span className="composer-leading" aria-hidden="true"><Icon name="sparkles" size={18} /></span>
-      <textarea
-        ref={textareaRef}
-        id={`question-${variant}`}
-        rows={1}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={handleKeyDown}
-        placeholder="Ask a question about your rights…"
-        disabled={loading}
-        aria-describedby={`composer-hint-${variant}`}
-      />
-      <div className="composer-bottom">
-        <span id={`composer-hint-${variant}`} className="composer-hint">
-          <span className="keyboard-hint">Shift + Enter</span> for a new line
-        </span>
-        <button
-          className="send-button"
-          type="submit"
-          aria-label="Send question"
-          disabled={loading || !value.trim()}
+    <>
+      <div className="jurisdiction-picker">
+        <label htmlFor={`jurisdiction-${variant}`}>Where does the issue arise?</label>
+        <select
+          id={`jurisdiction-${variant}`}
+          value={jurisdiction}
+          onChange={(event) => onJurisdictionChange(event.target.value)}
+          disabled={loading}
+          aria-describedby={`jurisdiction-help-${variant}`}
         >
-          {loading ? <span className="button-spinner" /> : <Icon name="arrow" size={19} />}
-        </button>
+          <option value="">Select a jurisdiction…</option>
+          {JURISDICTIONS.map((item) => <option key={item} value={item}>{item}</option>)}
+          <option value="unsure">Not sure / compare</option>
+        </select>
+        <p id={`jurisdiction-help-${variant}`}>
+          Choose where the event, work, property, or government action is located—not where you live.
+        </p>
+        {jurisdictionError && <p className="jurisdiction-error" role="alert">{jurisdictionError}</p>}
       </div>
-    </form>
+      <form className={`composer composer-${variant}`} onSubmit={handleSubmit}>
+        <label className="visually-hidden" htmlFor={`question-${variant}`}>
+          Ask a question about Pakistani law
+        </label>
+        <span className="composer-leading" aria-hidden="true"><Icon name="sparkles" size={18} /></span>
+        <textarea
+          ref={textareaRef}
+          id={`question-${variant}`}
+          rows={1}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder="Ask a question about your rights…"
+          disabled={loading}
+          aria-describedby={`composer-hint-${variant}`}
+        />
+        <div className="composer-bottom">
+          <span id={`composer-hint-${variant}`} className="composer-hint">
+            <span className="keyboard-hint">Shift + Enter</span> for a new line
+          </span>
+          <button
+            className="send-button"
+            type="submit"
+            aria-label="Send question"
+            disabled={loading || !value.trim() || !jurisdiction}
+          >
+            {loading ? <span className="button-spinner" /> : <Icon name="arrow" size={19} />}
+          </button>
+        </div>
+      </form>
+    </>
   );
 }
 
@@ -315,6 +354,12 @@ function SourcePanel({ source, onClose }) {
                 <dd>{source.institution}</dd>
               </>
             )}
+            {source.jurisdiction && (
+              <>
+                <dt>Jurisdiction</dt>
+                <dd>{source.jurisdiction}</dd>
+              </>
+            )}
             {source.publication_date && (
               <>
                 <dt>Publication date</dt>
@@ -374,6 +419,7 @@ function SourceReferences({ turn, onOpenSource }) {
                 <span className="reference-number">                {citationNumber || '·'}</span>
                 <span className="reference-title">
                   <strong>{source.document_title || 'Legal document'}</strong>
+                  {source.jurisdiction && <span>{source.jurisdiction}</span>}
                   <span>{source.heading || source.provision_id}</span>
                 </span>
                 <Icon name="chevron" size={16} />
@@ -420,6 +466,7 @@ function isStoredSource(source) {
   if (!isRecord(source) || typeof source.provision_id !== 'string') return false;
   const optionalTextFields = [
     'document_title',
+    'jurisdiction',
     'heading',
     'excerpt',
     'source_url',
@@ -437,6 +484,7 @@ function isStoredSource(source) {
 
 function isStoredTurn(turn) {
   if (!isRecord(turn) || typeof turn.id !== 'string' || typeof turn.question !== 'string') return false;
+  if (turn.jurisdiction !== undefined && typeof turn.jurisdiction !== 'string') return false;
   if (turn.status === 'loading') return true;
   if (turn.status === 'error') return typeof turn.error === 'string';
   return turn.status === 'complete'
@@ -461,6 +509,8 @@ export default function Home() {
   const [theme, setTheme] = useState('light');
   const [welcomeQuestion, setWelcomeQuestion] = useState('');
   const [followupQuestion, setFollowupQuestion] = useState('');
+  const [jurisdiction, setJurisdiction] = useState('');
+  const [jurisdictionError, setJurisdictionError] = useState('');
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [historyReady, setHistoryReady] = useState(false);
@@ -584,9 +634,14 @@ export default function Home() {
     requestAnimationFrame(() => latestTurnRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
   }
 
-  async function askQuestion(rawQuestion) {
+  async function askQuestion(rawQuestion, selectedJurisdiction = jurisdiction) {
     const question = rawQuestion.trim();
     if (!historyReady || !question) return;
+    if (!selectedJurisdiction) {
+      setJurisdictionError('Select where the issue arises before asking.');
+      return;
+    }
+    setJurisdictionError('');
 
     const now = new Date().toISOString();
     const conversationId = activeConversationIdRef.current
@@ -601,7 +656,12 @@ export default function Home() {
           ? {
               ...conversation,
               updatedAt: now,
-              turns: [...conversation.turns, { id: turnId, question, status: 'loading' }],
+              turns: [...conversation.turns, {
+                id: turnId,
+                question,
+                jurisdiction: selectedJurisdiction,
+                status: 'loading',
+              }],
             }
           : conversation);
       }
@@ -611,7 +671,12 @@ export default function Home() {
         title: question,
         createdAt: now,
         updatedAt: now,
-        turns: [{ id: turnId, question, status: 'loading' }],
+        turns: [{
+          id: turnId,
+          question,
+          jurisdiction: selectedJurisdiction,
+          status: 'loading',
+        }],
       }, ...current];
     });
     setWelcomeQuestion('');
@@ -624,7 +689,7 @@ export default function Home() {
       const response = await fetch(`${API_URL}/ask`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, jurisdiction: selectedJurisdiction }),
       });
       let payload;
       try {
@@ -771,15 +836,15 @@ export default function Home() {
   return (
     <div className="app-shell" data-theme={theme}>
       <Head>
-        <title>PakLaw - Know your rights!</title>
+        <title>PakRights - Know your rights!</title>
         <meta name="description" content="Understand Pakistani laws and your rights with clear explanations backed by cited legal sources." />
       </Head>
       <div className="app-layout">
         <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="Conversation sidebar">
           <div className="sidebar-header">
-            <a className="brand sidebar-brand" href="/" aria-label="PakLaw - Know your rights!" onClick={(event) => { event.preventDefault(); startNewQuestion(); }}>
+            <a className="brand sidebar-brand" href="/" aria-label="PakRights - Know your rights!" onClick={(event) => { event.preventDefault(); startNewQuestion(); }}>
               <span className="brand-mark"><Icon name="scale" size={23} /></span>
-              <span className="brand-copy"><strong>PakLaw</strong><small>Know your rights!</small></span>
+              <span className="brand-copy"><strong>PakRights</strong><small>Know your rights!</small></span>
             </a>
             <button className="icon-button sidebar-close" type="button" onClick={() => setSidebarOpen(false)} aria-label="Close sidebar">
               <Icon name="x" size={17} />
@@ -864,9 +929,9 @@ export default function Home() {
             >
               <Icon name={sidebarOpen ? 'x' : 'menu'} size={19} />
             </button>
-            <a className="brand topbar-brand" href="/" aria-label="PakLaw - Know your rights!" onClick={(event) => { event.preventDefault(); startNewQuestion(); }}>
+            <a className="brand topbar-brand" href="/" aria-label="PakRights - Know your rights!" onClick={(event) => { event.preventDefault(); startNewQuestion(); }}>
               <span className="brand-mark"><Icon name="scale" size={23} /></span>
-              <span className="brand-copy"><strong>PakLaw</strong><small>Know your rights!</small></span>
+              <span className="brand-copy"><strong>PakRights</strong><small>Know your rights!</small></span>
             </a>
             <nav className="topbar-nav" aria-label="Main navigation">
               <button className={!isConversation ? 'topbar-link is-active' : 'topbar-link'} type="button" onClick={navigateToAsk}>
@@ -907,6 +972,12 @@ export default function Home() {
                 onChange={setWelcomeQuestion}
                 onSubmit={askQuestion}
                 loading={!historyReady}
+                jurisdiction={jurisdiction}
+                onJurisdictionChange={(value) => {
+                  setJurisdiction(value);
+                  setJurisdictionError('');
+                }}
+                jurisdictionError={jurisdictionError}
               />
               <div className="example-section">
                 <p className="example-label"><Icon name="info" size={14} /> Try asking</p>
@@ -917,7 +988,7 @@ export default function Home() {
                       type="button"
                       key={question}
                       onClick={() => askQuestion(question)}
-                      disabled={!historyReady}
+                      disabled={!historyReady || !jurisdiction}
                     >
                       {question}
                     </button>
@@ -926,7 +997,7 @@ export default function Home() {
               </div>
               <div className="scope-note">
                 <Icon name="shield" size={16} />
-                <p>This assistant focuses on indexed federal laws. Provincial laws may be outside its current scope.</p>
+                <p>Federal laws are indexed. Punjab Code documents are being added and checked; other provincial laws are not yet indexed. Answers will identify when jurisdiction-specific sources are unavailable.</p>
               </div>
             </section>
             <p className="welcome-disclaimer"><Icon name="info" size={15} />{DISCLAIMER}</p>
@@ -974,7 +1045,7 @@ export default function Home() {
               <Icon name="arrowUpRight" size={17} />
             </a>
             <p className="official-source-note">
-              PakLaw’s indexed copies are marked as under review; verify currentness against official publications.
+              PakRights’ indexed copies are marked as under review; verify currentness against official publications.
             </p>
           </section>
 
@@ -1002,7 +1073,12 @@ export default function Home() {
               >
                 <div className="user-question">
                   <span className="user-avatar" aria-hidden="true"><Icon name="user" size={15} /></span>
-                  <p>{turn.question}</p>
+                  <div className="user-question-copy">
+                    <span>
+                      Jurisdiction: {turn.jurisdiction === 'unsure' ? 'Not sure / compare' : turn.jurisdiction || 'Not recorded'}
+                    </span>
+                    <p>{turn.question}</p>
+                  </div>
                 </div>
                 {turn.status === 'loading' ? (
                   <div className="answer-loading" role="status" aria-live="polite">
@@ -1014,7 +1090,11 @@ export default function Home() {
                   <div className="answer-error" role="alert">
                     <strong>We couldn’t complete that request.</strong>
                     <p>{turn.error}</p>
-                    <button className="text-button" type="button" onClick={() => askQuestion(turn.question)}>
+                    <button
+                      className="text-button"
+                      type="button"
+                      onClick={() => askQuestion(turn.question, turn.jurisdiction)}
+                    >
                       Try again
                     </button>
                   </div>
@@ -1022,7 +1102,7 @@ export default function Home() {
                   <div className="answer-section">
                     <div className="answer-heading">
                       <span className="answer-mark"><Icon name="shield" size={18} /></span>
-                      <span>PakLaw</span>
+                      <span>PakRights</span>
                     </div>
                     <div className="answer-body">
                       <FormattedAnswer
@@ -1090,6 +1170,12 @@ export default function Home() {
               onChange={setFollowupQuestion}
               onSubmit={askQuestion}
               loading={turns.some((turn) => turn.status === 'loading')}
+              jurisdiction={jurisdiction}
+              onJurisdictionChange={(value) => {
+                setJurisdiction(value);
+                setJurisdictionError('');
+              }}
+              jurisdictionError={jurisdictionError}
               variant="conversation"
             />
             <p className="composer-footnote">Each question is answered using the indexed legal sources.</p>

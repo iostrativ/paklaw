@@ -6,7 +6,9 @@ import pytest
 
 from services.ingestion.index_national_assembly import (
     _contextualize_amendment,
+    _contextualize_procedural_rules,
     select_national_assembly_amendments,
+    select_national_assembly_publications,
 )
 from services.ingestion.index_pakistancode import Provision
 
@@ -110,3 +112,93 @@ def test_amendment_chunks_preserve_territorial_scope():
     assert len(scoped) == 1
     assert "Islamabad Capital Territory only" in scoped[0].chunks[0]
     assert "not a consolidated version" in scoped[0].chunks[0]
+
+
+def test_select_national_assembly_publications_skips_quarantined_sources(tmp_path):
+    raw_dir = tmp_path / "raw"
+    extracted_dir = tmp_path / "extracted"
+    raw_dir.mkdir()
+    extracted_dir.mkdir()
+    eligible_content = b"%PDF-1.7 verified rules"
+    quarantined_content = b"%PDF-1.7 review required"
+    eligible_hash = hashlib.sha256(eligible_content).hexdigest()
+    quarantined_hash = hashlib.sha256(quarantined_content).hexdigest()
+    (raw_dir / "rules.pdf").write_bytes(eligible_content)
+    (raw_dir / "committee.pdf").write_bytes(quarantined_content)
+    (extracted_dir / "rules.txt").write_text(
+        "1. Short title and commencement.\n",
+        encoding="utf-8",
+    )
+    (extracted_dir / "committee.txt").write_text(
+        "1. Short title and commencement.\n",
+        encoding="utf-8",
+    )
+
+    sources = tmp_path / "sources.jsonl"
+    sources.write_text(
+        "\n".join(json.dumps(item) for item in [
+            {
+                "title": "National Assembly Rules, 2026",
+                "institution": "National Assembly of Pakistan",
+                "pdf_url": "https://www.na.gov.pk/uploads/documents/rules.pdf",
+                "filename": "rules.pdf",
+                "sha256": eligible_hash,
+                "acquisition_status": "DOWNLOADED",
+                "legal_status": "NATIONAL_ASSEMBLY_PROCEDURAL_RULES",
+                "retrieved_at": "2026-12-01T10:00:00+00:00",
+            },
+            {
+                "title": "Committee Rules, 2020",
+                "institution": "National Assembly of Pakistan",
+                "pdf_url": "https://www.na.gov.pk/uploads/documents/committee.pdf",
+                "filename": "committee.pdf",
+                "sha256": quarantined_hash,
+                "acquisition_status": "DOWNLOADED",
+                "legal_status": "NATIONAL_ASSEMBLY_COMMITTEE_RULES",
+            },
+        ]) + "\n",
+        encoding="utf-8",
+    )
+    extraction = tmp_path / "extracted.csv"
+    with extraction.open("w", newline="", encoding="utf-8") as file:
+        writer = csv.DictWriter(
+            file,
+            fieldnames=["filename", "quality_status", "title_match_status", "indexing_status"],
+        )
+        writer.writeheader()
+        writer.writerow({
+            "filename": "rules.pdf",
+            "quality_status": "TEXT_READY",
+            "title_match_status": "MATCHED",
+            "indexing_status": "NOT_INDEXED",
+        })
+        writer.writerow({
+            "filename": "committee.pdf",
+            "quality_status": "TEXT_READY",
+            "title_match_status": "MATCHED",
+            "indexing_status": "SOURCE_REVIEW_REQUIRED",
+        })
+
+    records = select_national_assembly_publications(
+        sources_manifest=sources,
+        extraction_manifest=extraction,
+        raw_dir=raw_dir,
+        extracted_dir=extracted_dir,
+    )
+
+    assert [record.filename for record in records] == ["rules.pdf"]
+    assert records[0].document_type == "rules"
+
+
+def test_procedural_rules_use_rule_ids_and_citation_labels():
+    provision = Provision(
+        provision_id="pakistancode:example:section:2",
+        heading="Definitions",
+        text="2. Definitions.",
+        chunks=("Example Rules\nSection 2: Definitions\n2. Definitions.",),
+    )
+
+    result = _contextualize_procedural_rules("Example Rules, 2026", [provision])
+
+    assert result[0].provision_id == "national-assembly:example-rules-2026:rule:2"
+    assert result[0].chunks == ("Example Rules\nRule 2: Definitions\n2. Definitions.",)

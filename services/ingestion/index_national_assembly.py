@@ -1,4 +1,4 @@
-"""Index downloaded National Assembly Gazette amendment instruments."""
+"""Index National Assembly Gazette amendments and reviewed publications."""
 
 from __future__ import annotations
 
@@ -134,6 +134,111 @@ def select_national_assembly_amendments(
     return sorted(selected.values(), key=lambda record: record.title.casefold())
 
 
+def _contextualize_procedural_rules(
+    title: str,
+    provisions: Sequence[Provision],
+) -> List[Provision]:
+    slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")
+    contextualized = []
+    for provision in provisions:
+        if provision.provision_id.endswith(":schedule"):
+            provision_id = f"national-assembly:{slug}:schedule"
+        else:
+            match = re.search(r":section:([^:]+)$", provision.provision_id)
+            if not match:
+                raise ValueError(f"Unexpected provision ID for procedural rules: {provision.provision_id}")
+            number = match.group(1)
+            provision_id = f"national-assembly:{slug}:rule:{number}"
+        chunks = tuple(
+            re.sub(r"\bSection (?=[\dA-Za-z]+:)", "Rule ", chunk, count=1)
+            for chunk in provision.chunks
+        )
+        contextualized.append(Provision(
+            provision_id=provision_id,
+            heading=provision.heading,
+            text=provision.text,
+            chunks=chunks,
+        ))
+    return contextualized
+
+
+def select_national_assembly_publications(
+    sources_manifest: Path = Path("data/manifests/sources.jsonl"),
+    extraction_manifest: Path = Path("data/manifests/extracted.csv"),
+    raw_dir: Path = Path("data/raw/national_assembly"),
+    extracted_dir: Path = Path("data/extracted/national_assembly"),
+) -> List[SourceRecord]:
+    """Select reviewed, checksum-verified National Assembly publications."""
+    extracted = {
+        row.get("filename", ""): row
+        for row in _load_rows(extraction_manifest)
+    }
+    if not sources_manifest.is_file():
+        raise FileNotFoundError(f"Source manifest not found: {sources_manifest}")
+
+    selected = {}
+    with sources_manifest.open("r", encoding="utf-8") as source:
+        for line_number, line in enumerate(source, 1):
+            if not line.strip():
+                continue
+            metadata = json.loads(line)
+            legal_status = metadata.get("legal_status", "")
+            if (
+                metadata.get("institution") != "National Assembly of Pakistan"
+                or metadata.get("acquisition_status") != "DOWNLOADED"
+                or not legal_status.startswith("NATIONAL_ASSEMBLY_")
+            ):
+                continue
+
+            title = metadata.get("title", "").strip()
+            filename = metadata.get("filename", "").strip()
+            checksum = metadata.get("sha256", "").strip().lower()
+            source_url = metadata.get("pdf_url", "").strip()
+            if not title or not filename or Path(filename).name != filename:
+                raise ValueError(f"Invalid publication metadata on source-manifest line {line_number}.")
+            if not re.fullmatch(r"[a-f0-9]{64}", checksum):
+                raise ValueError(f"Invalid SHA-256 for National Assembly PDF {filename}.")
+            if urlparse(source_url).hostname not in {"na.gov.pk", "www.na.gov.pk"}:
+                raise ValueError(f"Unexpected official-source URL for {filename}: {source_url}")
+
+            extraction = extracted.get(filename)
+            if (
+                not extraction
+                or extraction.get("quality_status") != "TEXT_READY"
+                or extraction.get("title_match_status") != "MATCHED"
+                or extraction.get("indexing_status") in {
+                    "PARSER_REVIEW_REQUIRED",
+                    "SOURCE_REVIEW_REQUIRED",
+                }
+            ):
+                continue
+
+            pdf_path = raw_dir / filename
+            text_path = extracted_dir / f"{Path(filename).stem}.txt"
+            if not pdf_path.is_file() or not text_path.is_file():
+                raise FileNotFoundError(f"Required source files are missing for {filename}.")
+            actual_checksum = _sha256_file(pdf_path)
+            if actual_checksum != checksum:
+                raise ValueError(f"SHA-256 mismatch for National Assembly PDF {filename}.")
+
+            document_type = "rules" if "RULES" in legal_status else "statute"
+            selected[filename] = SourceRecord(
+                title=title,
+                filename=filename,
+                checksum=checksum,
+                source_url=source_url,
+                retrieved_at=_parse_datetime(metadata.get("retrieved_at", "")),
+                repealed=False,
+                pdf_path=pdf_path,
+                text_path=text_path,
+                institution="National Assembly of Pakistan",
+                source_homepage=NATIONAL_ASSEMBLY_HOME,
+                extraction_confidence=0.75,
+                document_type=document_type,
+            )
+    return sorted(selected.values(), key=lambda record: record.title.casefold())
+
+
 def index_national_assembly_amendments(
     dry_run: bool = False,
     sources_manifest: Path = Path("data/manifests/sources.jsonl"),
@@ -182,6 +287,7 @@ def index_national_assembly_amendments(
         for record, provisions in parsed:
             print(f"{record.title}: {len(provisions)} clauses")
         return counts
+
 
     from dotenv import load_dotenv
 
@@ -247,6 +353,113 @@ def index_national_assembly_amendments(
                 "into the principal Act. Current legal effect remains under review.",
             )
             print(f"  {status}: {len(provisions)} clauses")
+    finally:
+        connection.close()
+    return counts
+
+
+def index_national_assembly_publications(
+    dry_run: bool = False,
+    sources_manifest: Path = Path("data/manifests/sources.jsonl"),
+    extraction_manifest: Path = Path("data/manifests/extracted.csv"),
+    raw_dir: Path = Path("data/raw/national_assembly"),
+    extracted_dir: Path = Path("data/extracted/national_assembly"),
+) -> dict:
+    records = select_national_assembly_publications(
+        sources_manifest=sources_manifest,
+        extraction_manifest=extraction_manifest,
+        raw_dir=raw_dir,
+        extracted_dir=extracted_dir,
+    )
+    if not records:
+        raise RuntimeError("No reviewed National Assembly publication records were found.")
+
+    parsed = []
+    for record in records:
+        provisions = parse_provisions(
+            record.text_path.read_text(encoding="utf-8"),
+            record.title,
+        )
+        if not provisions:
+            _set_indexing_status(
+                extraction_manifest,
+                record.filename,
+                "PARSER_REVIEW_REQUIRED",
+                "No numbered provisions were detected; skipped to avoid incomplete or fabricated citations.",
+            )
+            continue
+        if record.document_type == "rules":
+            provisions = _contextualize_procedural_rules(record.title, provisions)
+        parsed.append((record, provisions))
+
+    counts = {
+        "eligible": len(records),
+        "selected": len(parsed),
+        "indexed": 0,
+        "already_indexed": 0,
+        "provisions": sum(len(provisions) for _, provisions in parsed),
+        "chunks": sum(
+            len(provision.chunks)
+            for _, provisions in parsed
+            for provision in provisions
+        ),
+    }
+    if dry_run:
+        print(
+            f"Dry run: {counts['eligible']} reviewed publications; "
+            f"{counts['selected']} parseable documents, {counts['provisions']} provisions, "
+            f"{counts['chunks']} chunks."
+        )
+        for record, provisions in parsed:
+            print(f"{record.title}: {len(provisions)} provisions ({record.document_type})")
+        return counts
+
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(".env"))
+    base_url = os.getenv("PARANINE_BASE_URL", "")
+    api_key = os.getenv("PARANINE_API_KEY", "")
+    model = os.getenv("PARANINE_EMBEDDING_MODEL", "paranine/qwen3-embedding")
+    connection = _database_connection()
+    try:
+        cursor = connection.cursor()
+        try:
+            source_id = _ensure_source(
+                cursor,
+                "National Assembly of Pakistan",
+                NATIONAL_ASSEMBLY_HOME,
+            )
+            connection.commit()
+        finally:
+            cursor.close()
+
+        for index, (record, provisions) in enumerate(parsed, 1):
+            status = _existing_version_status(connection, record)
+            if status == "already_indexed":
+                counts["already_indexed"] += 1
+            else:
+                print(f"Embedding and indexing {index}/{len(parsed)}: {record.title}")
+                flat_chunks, vectors = _embed_provisions(
+                    provisions,
+                    base_url,
+                    api_key,
+                    model,
+                )
+                status = _index_source(
+                    connection,
+                    source_id,
+                    record,
+                    provisions,
+                    flat_chunks,
+                    vectors,
+                )
+                counts[status] += 1
+            _set_indexing_status(
+                extraction_manifest,
+                record.filename,
+                "INDEXED",
+                "Indexed checksum-verified National Assembly text; legal force and currentness remain under review.",
+            )
     finally:
         connection.close()
     return counts

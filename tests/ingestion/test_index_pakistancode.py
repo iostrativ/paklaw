@@ -277,7 +277,7 @@ def test_source_selection_requires_exact_target_title_and_ready_text(tmp_path):
     raw_dir = tmp_path / "raw"
     extracted_dir.mkdir()
     raw_dir.mkdir()
-    for name in ("right.pdf", "corporate.pdf", "scan.pdf", "repealed.pdf"):
+    for name in ("right.pdf", "corporate.pdf", "scan.pdf", "repealed.pdf", "review.pdf"):
         (extracted_dir / f"{name[:-4]}.txt").write_text("law text", encoding="utf-8")
         (raw_dir / name).write_bytes(b"%PDF-1.7")
 
@@ -320,6 +320,14 @@ def test_source_selection_requires_exact_target_title_and_ready_text(tmp_path):
                 "url": "https://pakistancode.gov.pk/pdffiles/repealed.pdf",
                 "downloaded_at": "2026-01-01T00:00:00+00:00",
             },
+            {
+                "title": "Example Source Under Review, 1950",
+                "filename": "review.pdf",
+                "status": "DOWNLOADED",
+                "sha256": "e" * 64,
+                "url": "https://pakistancode.gov.pk/pdffiles/review.pdf",
+                "downloaded_at": "2026-01-01T00:00:00+00:00",
+            },
         ])
 
     extraction = tmp_path / "extracted.csv"
@@ -331,6 +339,7 @@ def test_source_selection_requires_exact_target_title_and_ready_text(tmp_path):
             {"filename": "corporate.pdf", "quality_status": "TEXT_READY", "indexing_status": "NOT_INDEXED"},
             {"filename": "scan.pdf", "quality_status": "OCR_REQUIRED", "indexing_status": "NOT_INDEXED"},
             {"filename": "repealed.pdf", "quality_status": "TEXT_READY", "indexing_status": "NOT_INDEXED"},
+            {"filename": "review.pdf", "quality_status": "TEXT_READY", "indexing_status": "SOURCE_REVIEW_REQUIRED"},
         ])
 
     records = select_sources(downloads, extraction, extracted_dir, raw_dir)
@@ -343,3 +352,4 @@ def test_source_selection_requires_exact_target_title_and_ready_text(tmp_path):
     assert len(all_records) == 3
     repealed_record = next(record for record in all_records if record.filename == "repealed.pdf")
     assert repealed_record.repealed is True
+    assert all(record.filename != "review.pdf" for record in all_records)

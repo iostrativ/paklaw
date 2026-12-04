@@ -90,6 +90,9 @@ def search(q: str):
                1 - (c.embedding_reduced <=> %s::vector) AS similarity  -- cosine similarity conversion
         FROM provisions p
         JOIN chunks c ON p.id = c.provision_id
+        JOIN document_versions dv ON dv.id = p.document_version_id
+        JOIN documents d ON d.id = dv.document_id
+        WHERE COALESCE(d.ingest_status, '') <> 'SOURCE_REVIEW_REQUIRED'
         ORDER BY c.embedding_reduced <=> %s::vector
         LIMIT 10;
     """

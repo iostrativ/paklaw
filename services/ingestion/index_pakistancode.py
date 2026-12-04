@@ -85,7 +85,9 @@ class SourceRecord:
     institution: str = "Pakistan Code"
     source_homepage: str = PAKISTAN_CODE_HOME
     territorial_extent: Optional[str] = None
+    federal: bool = True
     extraction_confidence: float = 0.75
+    document_type: str = "statute"
 
 
 @dataclass(frozen=True)
@@ -136,7 +138,10 @@ def select_sources(
         extraction = extracted.get(filename)
         if not extraction or extraction.get("quality_status") != "TEXT_READY":
             continue
-        if extraction.get("indexing_status") == "PARSER_REVIEW_REQUIRED":
+        if extraction.get("indexing_status") in {
+            "PARSER_REVIEW_REQUIRED",
+            "SOURCE_REVIEW_REQUIRED",
+        }:
             continue
         checksum = row.get("sha256", "").strip()
         if not re.fullmatch(r"[a-fA-F0-9]{64}", checksum):
@@ -258,7 +263,11 @@ def _split_long_text(text: str, limit: int = MAX_CHUNK_CHARS) -> Tuple[str, ...]
     return tuple(pieces)
 
 
-def parse_provisions(text: str, title: str) -> List[Provision]:
+def parse_provisions(
+    text: str,
+    title: str,
+    source_namespace: str = "pakistancode",
+) -> List[Provision]:
     """Parse numbered principal-law sections, excluding a leading contents page."""
     lines = text.splitlines()
     start = _body_start(lines, title)
@@ -371,9 +380,9 @@ def parse_provisions(text: str, title: str) -> List[Provision]:
         candidates.items(), key=lambda item: item[1][0]
     ):
         provision_id = (
-            f"pakistancode:{_slug(title)}:schedule"
+            f"{source_namespace}:{_slug(title)}:schedule"
             if number == "schedule"
-            else f"pakistancode:{_slug(title)}:section:{number}"
+            else f"{source_namespace}:{_slug(title)}:section:{number}"
         )
         chunks = _split_long_text(section_text)
         context_label = heading if number == "schedule" else f"Section {number}: {heading}"
@@ -670,12 +679,14 @@ def _index_source(connection, source_id: int, record: SourceRecord, provisions: 
             cursor.execute(
                 """INSERT INTO documents
                    (source_id, title, year, doc_type, federal, territorial_extent, status, ingest_status)
-                   VALUES (%s, %s, %s, 'statute', TRUE, %s, %s, 'INDEXING')
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, 'INDEXING')
                    RETURNING id""",
                 (
                     source_id,
                     record.title,
                     int(year_match.group(0)) if year_match else None,
+                    record.document_type,
+                    record.federal,
                     record.territorial_extent,
                     "repealed_under_review" if record.repealed else "under_review",
                 ),

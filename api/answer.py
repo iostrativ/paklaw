@@ -59,11 +59,24 @@ conninfo = (
 
 class AskRequest(BaseModel):
     question: str
-    top_k: int = 5  # number of evidence chunks to retrieve
+    top_k: int = 10  # cap on distinct jurisdiction sources returned
+    jurisdiction: Optional[str] = None
+
+
+JURISDICTIONS = {
+    "Punjab",
+    "Sindh",
+    "Khyber Pakhtunkhwa",
+    "Balochistan",
+    "Islamabad Capital Territory",
+    "Azad Jammu and Kashmir",
+    "Gilgit-Baltistan",
+}
 
 class SourceResult(BaseModel):
     provision_id: str
     document_title: Optional[str] = None
+    jurisdiction: Optional[str] = None
     heading: Optional[str] = None
     excerpt: str
     source_url: Optional[str] = None
@@ -143,7 +156,12 @@ def lexical_query(question: str) -> str:
         terms.update({"arrest", "detain", "detention", "custody", "magistrate", "bail"})
     return " | ".join(sorted(terms))
 
-def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
+def retrieve_evidence(
+    query_vec: List[float],
+    top_k: int,
+    question: str = "",
+    jurisdiction: Optional[str] = None,
+):
     sql = """
         WITH vector_candidates AS (
             SELECT c.id AS chunk_id,
@@ -158,6 +176,7 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
             WHERE c.embedding_reduced IS NOT NULL
               AND COALESCE(d.status, '') NOT ILIKE '%%repeal%%'
               AND COALESCE(dv.status, '') NOT ILIKE '%%repeal%%'
+              AND COALESCE(d.ingest_status, '') <> 'SOURCE_REVIEW_REQUIRED'
         ),
         vector_hits AS (
             SELECT chunk_id, row_number() OVER (ORDER BY distance) AS hit_rank
@@ -194,6 +213,7 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
               AND c.embedding_reduced IS NOT NULL
               AND COALESCE(d.status, '') NOT ILIKE '%%repeal%%'
               AND COALESCE(dv.status, '') NOT ILIKE '%%repeal%%'
+              AND COALESCE(d.ingest_status, '') <> 'SOURCE_REVIEW_REQUIRED'
         ),
         lexical_hits AS (
             SELECT chunk_id, row_number() OVER (ORDER BY relevance DESC) AS hit_rank
@@ -216,6 +236,7 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
               AND c.embedding_reduced IS NOT NULL
               AND COALESCE(d.status, '') NOT ILIKE '%%repeal%%'
               AND COALESCE(dv.status, '') NOT ILIKE '%%repeal%%'
+              AND COALESCE(d.ingest_status, '') <> 'SOURCE_REVIEW_REQUIRED'
         ),
         title_hits AS (
             SELECT chunk_id, row_number() OVER (ORDER BY distance) AS hit_rank
@@ -244,20 +265,45 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
             FROM ranked_chunks r
             JOIN chunks c ON c.id = r.chunk_id
             JOIN provisions p ON p.id = c.provision_id
+        ),
+        jurisdiction_ranked AS (
+            SELECT r.chunk_id,
+                   r.fusion_score,
+                   CASE
+                       WHEN %s <> '' AND COALESCE(d.territorial_extent, '') ILIKE %s THEN 0
+                       WHEN d.federal IS TRUE THEN 1
+                       ELSE 2
+                   END AS jurisdiction_priority,
+                   row_number() OVER (
+                       PARTITION BY CASE
+                           WHEN d.federal IS TRUE AND COALESCE(d.territorial_extent, '') <> ''
+                               THEN 'Federal: ' || d.territorial_extent
+                           WHEN d.federal IS TRUE THEN 'Federal'
+                           ELSE COALESCE(NULLIF(d.territorial_extent, ''), 'Not specified')
+                       END
+                       ORDER BY r.fusion_score DESC, c.id
+                   ) AS jurisdiction_rank
+            FROM ranked_provisions r
+            JOIN chunks c ON c.id = r.chunk_id
+            JOIN provisions p ON p.id = c.provision_id
+            LEFT JOIN document_versions dv ON dv.id = p.document_version_id
+            LEFT JOIN documents d ON d.id = dv.document_id
+            WHERE r.provision_rank = 1
         )
         SELECT p.provision_id, p.heading, p.text, c.chunk_text,
                1 - (c.embedding_reduced <=> %s::vector) AS similarity,
                d.title, dv.source_url, ls.institution, dv.publication_date,
                dv.effective_period, d.status, dv.status, dv.under_review,
-               dv.retrieved_at
-        FROM ranked_provisions r
+               dv.retrieved_at, d.federal, d.territorial_extent
+        FROM jurisdiction_ranked r
         JOIN chunks c ON c.id = r.chunk_id
         JOIN provisions p ON p.id = c.provision_id
         LEFT JOIN document_versions dv ON dv.id = p.document_version_id
         LEFT JOIN documents d ON d.id = dv.document_id
         LEFT JOIN legal_sources ls ON ls.id = d.source_id
-        WHERE r.provision_rank = 1
-        ORDER BY r.fusion_score DESC, similarity DESC
+        WHERE r.jurisdiction_rank <=
+            CASE WHEN r.jurisdiction_priority IN (0, 1) THEN 2 ELSE 1 END
+        ORDER BY r.jurisdiction_priority, r.fusion_score DESC, similarity DESC
         LIMIT %s;
     """
     conn = get_db_conn()
@@ -270,6 +316,8 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
                     query_vec, query_vec,
                     lexical_query(question),
                     query_vec, query_vec, title_match_patterns(question),
+                    jurisdiction or "",
+                    f"%{jurisdiction}%" if jurisdiction else "",
                     query_vec,
                     max(top_k, 1),
                 ),
@@ -286,7 +334,7 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
         (
             prov_id, heading, text, chunk_text, sim, document_title, source_url,
             institution, publication_date, effective_period, document_status,
-            version_status, under_review, retrieved_at,
+            version_status, under_review, retrieved_at, federal, territorial_extent,
         ) = row
         if str(prov_id) in seen_provisions:
             continue
@@ -298,6 +346,12 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
             "chunk_text": chunk_text,
             "similarity": sim,
             "document_title": document_title,
+            "jurisdiction": (
+                f"Federal ({territorial_extent})"
+                if federal and territorial_extent
+                else "Federal" if federal else territorial_extent or "Not specified"
+            ),
+            "territorial_extent": territorial_extent,
             "source_url": source_url,
             "institution": institution,
             "publication_date": publication_date,
@@ -309,7 +363,7 @@ def retrieve_evidence(query_vec: List[float], top_k: int, question: str = ""):
         })
     return evidence[:top_k]
 
-def build_system_prompt(evidence: List[dict]) -> str:
+def build_system_prompt(evidence: List[dict], jurisdiction: Optional[str] = None) -> str:
     parts = [
         "You are a legal information assistant explaining Pakistani law in clear, everyday language.",
         "Answer using ONLY the provided evidence. Do not rely on outside knowledge or assume facts about the user's situation.",
@@ -326,6 +380,15 @@ def build_system_prompt(evidence: List[dict]) -> str:
         "Do not invent exceptions, remedies, enforcement procedures, case law, eligibility rules, or guarantees that are not in the evidence.",
         "If the evidence does not answer part of the question, say what is missing and keep the answer within what the sources support.",
         "When a source is marked under review, state that its text has not been verified as current and do not describe it as current law.",
+        "For Punjab Code material, disclose that the website is informational and recommend checking the relevant Gazette to verify current legal force.",
+        "Do not claim comprehensive coverage. Compare another jurisdiction only when the retrieved evidence includes a source for it; missing evidence does not prove that no law exists.",
+        (
+            f"The user selected {jurisdiction} as the jurisdiction where the issue arises. "
+            "Explain relevant local evidence first, then relevant federal evidence, and compare other "
+            "jurisdictions only when supporting sources are present."
+            if jurisdiction
+            else "The user is unsure about jurisdiction. Do not assume a province; identify the jurisdiction of each source and explain what remains uncertain."
+        ),
         "Put exact provision IDs beside the statements they support when useful, and include only directly relevant IDs in the citations list.",
         "Return a JSON object with the following fields:",
         "  answer: the explanatory answer, using short paragraphs or helpful headings where appropriate,",
@@ -339,26 +402,39 @@ def build_system_prompt(evidence: List[dict]) -> str:
         heading = ev.get("heading") or "Heading not recorded"
         review_status = "UNDER REVIEW; currentness not verified" if ev.get("under_review") else "Currentness not independently verified"
         parts.append(
-            f"- ID: {ev['provision_id']} | Document: {document_title} | "
+            f"- ID: {ev['provision_id']} | Jurisdiction: {ev.get('jurisdiction') or 'Not specified'} | "
+            f"Document: {document_title} | "
             f"Status: {review_status} | Heading: {heading} | Text: {ev['chunk_text']}"
         )
     return "\n".join(parts)
 
 @router.post("/ask", response_model=AskResponse)
 def ask(request: AskRequest):
+    jurisdiction = request.jurisdiction
+    if jurisdiction == "unsure":
+        jurisdiction = None
+    elif jurisdiction is not None and jurisdiction not in JURISDICTIONS:
+        raise HTTPException(status_code=422, detail="Choose a valid jurisdiction.")
+
     # 1. Embed the question
     query_vec = embed_text(request.question)
 
     # 2. Retrieve top‑k evidence chunks
-    evidence = retrieve_evidence(query_vec, request.top_k, request.question)
+    evidence = retrieve_evidence(query_vec, request.top_k, request.question, jurisdiction)
     if not evidence:
         raise HTTPException(status_code=404, detail="No relevant evidence found")
 
     # 3. Build messages for Paranine chat
-    system_prompt = build_system_prompt(evidence)
+    system_prompt = build_system_prompt(evidence, jurisdiction)
     messages = [
         {"role": "system", "content": system_prompt},
-        {"role": "user", "content": request.question},
+        {
+            "role": "user",
+            "content": (
+                f"Selected jurisdiction: {jurisdiction or 'unsure / compare'}\n"
+                f"Question: {request.question}"
+            ),
+        },
     ]
 
     # 4. Call the chat endpoint (OpenAI‑compatible)
@@ -389,11 +465,31 @@ def ask(request: AskRequest):
         citations = []
         disclaimer = "This service provides general legal information, not legal advice. Consult a qualified lawyer for advice on your situation."
 
+    if not isinstance(answer, str):
+        raise HTTPException(status_code=502, detail="Chat service returned an invalid answer.")
+
     retrieved_ids = {str(item["provision_id"]) for item in evidence}
     citations = [
         citation for citation in citations
         if isinstance(citation, str) and citation in retrieved_ids
     ] if isinstance(citations, list) else []
+    coverage_notes = []
+    if jurisdiction and not any(
+        jurisdiction.casefold() in (item.get("territorial_extent") or "").casefold()
+        for item in evidence
+    ):
+        coverage_notes.append(
+            f"Jurisdiction coverage: no {jurisdiction}-specific provision was retrieved for this question. "
+            "The answer may rely on federal sources and is not a complete review of local law."
+        )
+    if any("punjab code" in (item.get("institution") or "").casefold() for item in evidence):
+        coverage_notes.append(
+            "Punjab Code notes that its website is informational; verify current legal force against the relevant Gazette."
+        )
+    if coverage_notes:
+        coverage_note = " ".join(coverage_notes)
+        answer = f"{answer.rstrip()}\n\n{coverage_note}"
+        disclaimer = f"{disclaimer or ''} {coverage_note}".strip()
     source_items_by_id = {}
     for item in evidence:
         source_items_by_id.setdefault(str(item["provision_id"]), item)
@@ -402,6 +498,7 @@ def ask(request: AskRequest):
         SourceResult(
             provision_id=str(item["provision_id"]),
             document_title=item["document_title"],
+            jurisdiction=item.get("jurisdiction"),
             heading=item["heading"],
             excerpt=item["chunk_text"],
             source_url=item["source_url"],
