@@ -53,6 +53,14 @@ TARGETS = (
 SECTION_HEADING = re.compile(
     r"^\s*\W*(?:\d+\[)?(\d+[A-Za-z]?|[lLI])(?:\.\s*|,\s+(?=[A-Z]))(.*?)\s*$"
 )
+# Parenthesized numbering: (i), (ii), (1), (2), etc. on their own line or with text.
+PAREN_NUMBERING = re.compile(
+    r"^\s*\(((?:i{1,3}|iv|v|vi{1,3}|ix|x|\d+))\)\s*(.*)$"
+)
+ROMAN_TO_ARABIC = {
+    "i": "1", "ii": "2", "iii": "3", "iv": "4", "v": "5",
+    "vi": "6", "vii": "7", "viii": "8", "ix": "9", "x": "10",
+}
 SCHEDULE_HEADING = re.compile(
     r"^\s*(?:THE\s+)?(?:(?:FIRST|SECOND|THIRD|FOURTH|FIFTH|SIXTH|SEVENTH|EIGHTH|"
     r"NINTH|TENTH|ELEVENTH|TWELFTH|THIRTEENTH|FOURTEENTH|FIFTEENTH|"
@@ -271,6 +279,32 @@ def parse_provisions(
     """Parse numbered principal-law sections, excluding a leading contents page."""
     lines = text.splitlines()
     start = _body_start(lines, title)
+
+    # Preprocess: merge parenthesized numbering markers with following text lines.
+    # Handles (i)/(ii)/(iii) roman and (1)/(2)/(3) arabic numbering on separate lines.
+    merged_lines: List[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        paren_match = PAREN_NUMBERING.match(line)
+        if paren_match:
+            marker = paren_match.group(1)
+            inline_text = paren_match.group(2).strip()
+            # Convert roman to arabic for consistent numbering
+            if marker in ROMAN_TO_ARABIC:
+                marker = ROMAN_TO_ARABIC[marker]
+            if inline_text:
+                merged_lines.append(f"{marker}. {inline_text}")
+            elif i + 1 < len(lines) and lines[i + 1].strip():
+                merged_lines.append(f"{marker}. {lines[i + 1].strip()}")
+                i += 1
+            else:
+                merged_lines.append(line)
+        else:
+            merged_lines.append(line)
+        i += 1
+    lines = merged_lines
+
     candidates: Dict[str, Tuple[int, str, str]] = {}
     current_number: Optional[str] = None
     current_heading = ""
