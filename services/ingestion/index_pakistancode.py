@@ -53,6 +53,31 @@ TARGETS = (
 SECTION_HEADING = re.compile(
     r"^\s*\W*(?:\d+\[)?(\d+[A-Za-z]?|[lLI])(?:\.\s*|,\s+(?=[A-Z]))(.*?)\s*$"
 )
+# OCR'd Balochistan gazettes often interleave the margin heading column with the
+# body column, so the section number lands mid-line after heading words
+# ("Short title and 1, (1) This Ordinance...") or alone at line start
+# ("1 (1) This Act may be called..."). Both patterns require the number to be
+# followed by substantive text, and the parser keeps the longest candidate per
+# number, so stray matches are outvoted by real section lines.
+INLINE_HEADING_NUMBER = re.compile(
+    r"^\s*[A-Za-z‘'“\"(][^\d]*?\s(\d{1,3}[A-Za-z]?)\s*[.,]\s+\S"
+)
+BARE_NUMBER_LINE = re.compile(r"^\s*(\d{1,3}[A-Za-z]?)\s+(?=[({‘'“A-Z])")
+
+
+class _OCRNumberMatch:
+    """Mimics a regex match with group(1)=number and group(2)=rest-of-line text."""
+
+    __slots__ = ("_number", "_rest")
+
+    def __init__(self, number: str, rest: str):
+        self._number = number
+        self._rest = rest
+
+    def group(self, index: int) -> str:
+        if index == 1:
+            return self._number
+        return self._rest
 # Parenthesized numbering: (i), (ii), (1), (2), etc. on their own line or with text.
 PAREN_NUMBERING = re.compile(
     r"^\s*\(((?:i{1,3}|iv|v|vi{1,3}|ix|x|\d+))\)\s*(.*)$"
@@ -345,6 +370,17 @@ def parse_provisions(
                 current_lines.append(line)
             continue
         match = SECTION_HEADING.match(line)
+        if not match:
+            # OCR'd two-column gazettes: heading words and the section number
+            # share one line ("Short title and 1, (1) This Ordinance..."), or
+            # the number starts the line bare ("1 (1) This Act may be called").
+            inline_match = INLINE_HEADING_NUMBER.match(line)
+            if inline_match:
+                match = _OCRNumberMatch(inline_match.group(1), line[inline_match.end() - 1 :].strip())
+            else:
+                bare_match = BARE_NUMBER_LINE.match(line)
+                if bare_match:
+                    match = _OCRNumberMatch(bare_match.group(1), line[bare_match.end() - 1 :].strip())
         if not match and re.fullmatch(r"\s*[lLI]\s*", line):
             following_heading = next(
                 (candidate.strip() for candidate in lines[line_index + 1:] if candidate.strip()),
