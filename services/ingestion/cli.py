@@ -8,6 +8,7 @@ Usage:
   python -m services.ingestion.cli download-punjab [--limit N]
   python -m services.ingestion.cli extract-punjab [--limit N]
   python -m services.ingestion.cli index-punjab [--dry-run] [--limit N]
+  python -m services.ingestion.cli index-balochistan [--dry-run] [--limit N]
   python -m services.ingestion.cli index-amendments [--dry-run]
   python -m services.ingestion.cli index-publications [--dry-run]
 """
@@ -26,6 +27,8 @@ from services.ingestion.index_national_assembly import (
 )
 from services.ingestion.index_pakistancode import index_pakistancode
 from services.ingestion.index_punjabcode import index_punjabcode
+from services.ingestion.index_balochistan import index_balochistan
+from services.ingestion.balochistan_title_resolution import resolve_titles
 
 
 def main():
@@ -89,6 +92,28 @@ def main():
         help="List eligible statutes and parsed provision/chunk counts without embedding or database writes",
     )
     index_punjab_parser.add_argument("--limit", type=int, help="Process only the first N eligible PDFs")
+    index_balochistan_parser = subparsers.add_parser(
+        "index-balochistan",
+        help="Index eligible Balochistan Code laws with Balochistan territorial scope",
+    )
+    index_balochistan_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="List eligible statutes and parsed provision/chunk counts without embedding or database writes",
+    )
+    index_balochistan_parser.add_argument("--limit", type=int, help="Process only the first N eligible PDFs")
+    title_resolve_parser = subparsers.add_parser(
+        "resolve-balochistan-titles",
+        help="Fuzzy-resolve REVIEW_REQUIRED Balochistan titles to MATCHED so the indexer can pick them up",
+    )
+    title_resolve_parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write promoted MATCHED rows to the extraction manifest (default is a dry run)",
+    )
+    title_resolve_parser.add_argument(
+        "--limit", type=int, help="Review only the first N REVIEW_REQUIRED records"
+    )
     index_parser.add_argument(
         "--all-eligible",
         action="store_true",
@@ -212,6 +237,17 @@ def main():
                 f"{counts['provisions']} provisions and {counts['chunks']} chunks selected; "
                 f"{counts['parse_review_required']} require parser review."
             )
+    elif args.command == "index-balochistan":
+        counts = index_balochistan(dry_run=args.dry_run, limit=args.limit)
+        if not args.dry_run:
+            print(
+                "Balochistan Code indexing: "
+                f"{counts['indexed']} indexed, {counts['already_indexed']} already indexed; "
+                f"{counts['provisions']} provisions and {counts['chunks']} chunks selected; "
+                f"{counts['parse_review_required']} require parser review."
+            )
+    elif args.command == "resolve-balochistan-titles":
+        resolve_titles(apply=args.apply, limit=args.limit)
     elif args.command == "index-amendments":
         counts = index_national_assembly_amendments(dry_run=args.dry_run)
         if not args.dry_run:
