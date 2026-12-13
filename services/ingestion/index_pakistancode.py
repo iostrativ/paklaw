@@ -63,6 +63,13 @@ INLINE_HEADING_NUMBER = re.compile(
     r"^\s*[A-Za-z‘'“\"(][^\d]*?\s(\d{1,3}[A-Za-z]?)\s*[.,]\s+\S"
 )
 BARE_NUMBER_LINE = re.compile(r"^\s*(\d{1,3}[A-Za-z]?)\s+(?=[({‘'“A-Z])")
+# Gazette footnotes start with a bare number followed by an annotation keyword
+# ("1 Substituted vide ...", "2 See ...", "3 ibid", "4 Supra", "5 Note:"). These
+# must not be treated as section headings.
+FOOTNOTE_NUMBER_LINE = re.compile(
+    r"^\s*\d{1,3}[A-Za-z]?\s+(?:Substituted|Inserted|Omitted|Repealed|See|ibid|Ibid|"
+    r"Supra|infra|Note|Notes|Vide|vide)\b",
+)
 
 
 class _OCRNumberMatch:
@@ -246,12 +253,26 @@ def _set_indexing_status(manifest_path: Path, filename: str, status: str, reason
         raise
 
 
+ENACTED_MARKER = re.compile(
+    r"^\s*(?:It is hereby enacted|.*enacted by the (?:Provincial Assembly|Parliament)"
+    r"|NOW, THEREFORE|.*following (?:Ordinance|Act|Order)\s*;)",
+    re.IGNORECASE,
+)
+
+
 def _body_start(lines: Sequence[str], title: str) -> int:
     contents_positions = [
         index for index, line in enumerate(lines)
         if re.fullmatch(r"\s*CONTENTS\s*", line, re.IGNORECASE)
     ]
     search_start = contents_positions[0] + 1 if contents_positions else 0
+    # Prefer the enactment clause ("It is hereby enacted ... as follows:") which
+    # reliably marks the start of the operative body. Amendment acts reference other
+    # instruments ("Act No. XXXVI of 2020") that FORMAL_INSTRUMENT would otherwise
+    # match far into the document, skipping the real body.
+    for index, line in enumerate(lines):
+        if index >= search_start and ENACTED_MARKER.match(line):
+            return index
     for index, line in enumerate(lines):
         if index >= search_start and FORMAL_INSTRUMENT.match(line):
             return index
@@ -307,6 +328,20 @@ def parse_provisions(
 
     # Preprocess: merge parenthesized numbering markers with following text lines.
     # Handles (i)/(ii)/(iii) roman and (1)/(2)/(3) arabic numbering on separate lines.
+    # A merged "(N)" sub-clause must not outvote a real top-level section "N." that
+    # appears elsewhere in the document (e.g. KP gazettes where a long sub-clause run
+    # is longer than the short real section). Track which numbers have a real bare or
+    # inline section marker and skip merging parenthesized markers for those numbers.
+    real_section_numbers = set()
+    for line in lines:
+        bare_marker = re.fullmatch(r"\s*(\d{1,3})\.\s*", line)
+        if bare_marker:
+            real_section_numbers.add(bare_marker.group(1))
+            continue
+        inline_marker = re.match(r"^\s*\d+\[(\d{1,3})\.\s+\S", line)
+        if inline_marker:
+            real_section_numbers.add(inline_marker.group(1))
+
     merged_lines: List[str] = []
     i = 0
     while i < len(lines):
@@ -318,7 +353,11 @@ def parse_provisions(
             # Convert roman to arabic for consistent numbering
             if marker in ROMAN_TO_ARABIC:
                 marker = ROMAN_TO_ARABIC[marker]
-            if inline_text:
+            if marker in real_section_numbers:
+                # Keep the sub-clause marker as-is; it will not match SECTION_HEADING
+                # because it stays parenthesized, so it cannot create a false section.
+                merged_lines.append(line)
+            elif inline_text:
                 merged_lines.append(f"{marker}. {inline_text}")
             elif i + 1 < len(lines) and lines[i + 1].strip():
                 merged_lines.append(f"{marker}. {lines[i + 1].strip()}")
@@ -377,7 +416,7 @@ def parse_provisions(
             inline_match = INLINE_HEADING_NUMBER.match(line)
             if inline_match:
                 match = _OCRNumberMatch(inline_match.group(1), line[inline_match.end() - 1 :].strip())
-            else:
+            elif not FOOTNOTE_NUMBER_LINE.match(line):
                 bare_match = BARE_NUMBER_LINE.match(line)
                 if bare_match:
                     match = _OCRNumberMatch(bare_match.group(1), line[bare_match.end() - 1 :].strip())
@@ -404,6 +443,11 @@ def parse_provisions(
                     continue
                 number = "1"
             if len(number) >= 4 and number.isdigit():
+                if current_number is not None:
+                    current_lines.append(line)
+                continue
+            if number.isdigit() and number.startswith("0"):
+                # Schedule-table rows like "01." are not principal-law sections.
                 if current_number is not None:
                     current_lines.append(line)
                 continue
