@@ -28,6 +28,7 @@ coverage/
 
 # Local scratch files and logs
 temp_*.py
+logs/
 *.log
 
 # OS files
