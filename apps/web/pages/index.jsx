@@ -902,6 +902,7 @@ export default function Home() {
       <Head>
         <title>PakRights - Know your rights!</title>
         <meta name="description" content="Understand Pakistani laws and your rights with clear explanations backed by cited legal sources." />
+        <link rel="icon" type="image/png" href="/favicon.png" />
       </Head>
       {splashMounted && !splashDone && (
         <SplashOverlay onDone={() => setSplashDone(true)} />
