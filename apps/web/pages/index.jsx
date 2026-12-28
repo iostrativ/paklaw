@@ -549,13 +549,24 @@ export default function Home() {
   const [selectedSource, setSelectedSource] = useState(null);
   const [copiedTurn, setCopiedTurn] = useState(null);
   const [copyError, setCopyError] = useState('');
-  const [splashDone, setSplashDone] = useState(() => {
+  const [splashDone, setSplashDone] = useState(true);
+  const [splashMounted, setSplashMounted] = useState(false);
+
+  useEffect(() => {
+    // Decide splash visibility only on the client to avoid SSR hydration
+    // mismatch (sessionStorage is unavailable during server render).
+    let seen = false;
     try {
-      return window.sessionStorage.getItem(SPLASH_SESSION_KEY) === '1';
+      seen = window.sessionStorage.getItem(SPLASH_SESSION_KEY) === '1';
     } catch {
-      return false;
+      seen = false;
     }
-  });
+    if (seen) {
+      setSplashDone(true);
+    } else {
+      setSplashMounted(true);
+    }
+  }, []);
   const latestTurnRef = useRef(null);
   const turnRefs = useRef({});
   const activeConversationIdRef = useRef(null);
@@ -874,7 +885,7 @@ export default function Home() {
         <title>PakRights - Know your rights!</title>
         <meta name="description" content="Understand Pakistani laws and your rights with clear explanations backed by cited legal sources." />
       </Head>
-      {!splashDone && (
+      {splashMounted && !splashDone && (
         <SplashOverlay
           onDone={() => {
             try {
