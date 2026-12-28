@@ -554,7 +554,7 @@ export default function Home() {
   const [selectedSource, setSelectedSource] = useState(null);
   const [copiedTurn, setCopiedTurn] = useState(null);
   const [copyError, setCopyError] = useState('');
-  const [splashDone, setSplashDone] = useState(true);
+  const [splashDone, setSplashDone] = useState(false);
   const [splashMounted, setSplashMounted] = useState(false);
 
   useEffect(() => {
