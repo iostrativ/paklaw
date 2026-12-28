@@ -227,6 +227,23 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// Render inline Markdown: **bold**, *italic*, and `code`.
+function renderInlineMarkdown(text, sources, citations, onOpenSource) {
+  const pattern = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g;
+  return text.split(pattern).map((part, index) => {
+    if (/^\*\*[^*]+\*\*$/.test(part)) {
+      return <strong key={index}>{renderInlineText(part.slice(2, -2), sources, citations, onOpenSource)}</strong>;
+    }
+    if (/^\*[^*]+\*$/.test(part)) {
+      return <em key={index}>{renderInlineText(part.slice(1, -1), sources, citations, onOpenSource)}</em>;
+    }
+    if (/^`[^`]+`$/.test(part)) {
+      return <code key={index}>{part.slice(1, -1)}</code>;
+    }
+    return renderInlineText(part, sources, citations, onOpenSource);
+  });
+}
+
 function FormattedAnswer({ answer, sources, citations, onOpenSource }) {
   const blocks = answer.split(/\n\s*\n/).map((block) => block.trim()).filter(Boolean);
 
@@ -234,7 +251,7 @@ function FormattedAnswer({ answer, sources, citations, onOpenSource }) {
     const lines = block.split('\n').map((line) => line.trim()).filter(Boolean);
     const heading = lines[0].match(/^#{1,3}\s+(.+)$/);
     if (heading && lines.length === 1) {
-      return <h3 key={index}>{renderInlineText(heading[1], sources, citations, onOpenSource)}</h3>;
+      return <h3 key={index}>{renderInlineMarkdown(heading[1], sources, citations, onOpenSource)}</h3>;
     }
 
     if (lines.every((line) => /^[-*]\s+/.test(line))) {
@@ -242,7 +259,7 @@ function FormattedAnswer({ answer, sources, citations, onOpenSource }) {
         <ul key={index}>
           {lines.map((line, lineIndex) => (
             <li key={lineIndex}>
-              {renderInlineText(line.replace(/^[-*]\s+/, ''), sources, citations, onOpenSource)}
+              {renderInlineMarkdown(line.replace(/^[-*]\s+/, ''), sources, citations, onOpenSource)}
             </li>
           ))}
         </ul>
@@ -254,7 +271,7 @@ function FormattedAnswer({ answer, sources, citations, onOpenSource }) {
         <ol key={index}>
           {lines.map((line, lineIndex) => (
             <li key={lineIndex}>
-              {renderInlineText(line.replace(/^\d+[.)]\s+/, ''), sources, citations, onOpenSource)}
+              {renderInlineMarkdown(line.replace(/^\d+[.)]\s+/, ''), sources, citations, onOpenSource)}
             </li>
           ))}
         </ol>
@@ -265,7 +282,7 @@ function FormattedAnswer({ answer, sources, citations, onOpenSource }) {
       <p key={index}>
         {lines.map((line, lineIndex) => (
           <span key={lineIndex}>
-            {renderInlineText(line.replace(/^#{1,3}\s+/, ''), sources, citations, onOpenSource)}
+            {renderInlineMarkdown(line.replace(/^#{1,3}\s+/, ''), sources, citations, onOpenSource)}
             {lineIndex < lines.length - 1 && <br />}
           </span>
         ))}
