@@ -152,6 +152,10 @@ def lexical_query(question: str) -> str:
     }
     if terms.intersection({"arrest", "arrested", "arresting", "detain", "detained", "detention"}):
         terms.update({"arrest", "detain", "detention", "custody", "magistrate", "bail"})
+    if terms.intersection({"divorce", "divorced", "marriage", "married", "talaq", "dower", "maintenance"}):
+        terms.update({"dissolution", "marriage", "family", "courts", "muslim", "personal", "law"})
+    if terms.intersection({"custody", "guardianship", "guardian", "wards"}):
+        terms.update({"guardians", "wards", "custody", "family", "courts"})
     # Drop generic terms that are substrings of a more specific retained term
     # (e.g. "right" inside "rights") so broad matches cannot crowd out the
     # topic-bearing term.
