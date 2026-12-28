@@ -2974,3 +2974,86 @@ html[data-theme-wipe="rtl"]::view-transition-new(root) {
 .app-shell[data-theme="dark"] .jurisdiction-picker .jurisdiction-error {
   color: #f0aaa4;
 }
+
+/* Fullscreen splash overlay ("Made with Paranine") */
+.splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(160deg, #10583d 0%, #176b4a 55%, #1d855c 100%);
+  color: #f4f8f5;
+  animation: splash-slide-up 900ms cubic-bezier(0.76, 0, 0.24, 1) 1800ms both;
+}
+
+.splash-overlay.is-leaving {
+  pointer-events: none;
+}
+
+.splash-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  animation: splash-content-fade 700ms ease 200ms both;
+}
+
+.splash-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 84px;
+  height: 84px;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.splash-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+
+.splash-title strong {
+  font-weight: 700;
+}
+
+@keyframes splash-slide-up {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(-100vh);
+  }
+}
+
+@keyframes splash-content-fade {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .splash-overlay {
+    animation: none;
+    transition: opacity 200ms ease;
+    opacity: 1;
+  }
+
+  .splash-overlay.is-leaving {
+    opacity: 0;
+  }
+
+  .splash-content {
+    animation: none;
+  }
+}

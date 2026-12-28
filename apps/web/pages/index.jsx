@@ -503,6 +503,36 @@ function isStoredConversation(conversation) {
     && conversation.turns.every(isStoredTurn);
 }
 
+const SPLASH_SESSION_KEY = 'paklaw-splash-seen-v1';
+
+function SplashOverlay({ onDone }) {
+  const [leaving, setLeaving] = useState(false);
+
+  useEffect(() => {
+    const leaveTimer = window.setTimeout(() => setLeaving(true), 1800);
+    const doneTimer = window.setTimeout(onDone, 2700);
+    return () => {
+      window.clearTimeout(leaveTimer);
+      window.clearTimeout(doneTimer);
+    };
+  }, [onDone]);
+
+  return (
+    <div
+      className={`splash-overlay ${leaving ? 'is-leaving' : ''}`}
+      role="status"
+      aria-label="Made with Paranine"
+    >
+      <div className="splash-content">
+        <span className="splash-mark" aria-hidden="true">
+          <Icon name="scale" size={44} />
+        </span>
+        <p className="splash-title">Made with <strong>Paranine</strong></p>
+      </div>
+    </div>
+  );
+}
+
 export default function Home() {
   const [theme, setTheme] = useState('light');
   const [welcomeQuestion, setWelcomeQuestion] = useState('');
@@ -519,6 +549,13 @@ export default function Home() {
   const [selectedSource, setSelectedSource] = useState(null);
   const [copiedTurn, setCopiedTurn] = useState(null);
   const [copyError, setCopyError] = useState('');
+  const [splashDone, setSplashDone] = useState(() => {
+    try {
+      return window.sessionStorage.getItem(SPLASH_SESSION_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const latestTurnRef = useRef(null);
   const turnRefs = useRef({});
   const activeConversationIdRef = useRef(null);
@@ -837,6 +874,18 @@ export default function Home() {
         <title>PakRights - Know your rights!</title>
         <meta name="description" content="Understand Pakistani laws and your rights with clear explanations backed by cited legal sources." />
       </Head>
+      {!splashDone && (
+        <SplashOverlay
+          onDone={() => {
+            try {
+              window.sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
+            } catch {
+              // Storage unavailable; splash will simply show again next visit.
+            }
+            setSplashDone(true);
+          }}
+        />
+      )}
       <div className="app-layout">
         <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="Conversation sidebar">
           <div className="sidebar-header">
