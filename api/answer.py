@@ -152,7 +152,19 @@ def lexical_query(question: str) -> str:
     }
     if terms.intersection({"arrest", "arrested", "arresting", "detain", "detained", "detention"}):
         terms.update({"arrest", "detain", "detention", "custody", "magistrate", "bail"})
-    return " | ".join(sorted(terms))
+    # Drop generic terms that are substrings of a more specific retained term
+    # (e.g. "right" inside "rights") so broad matches cannot crowd out the
+    # topic-bearing term.
+    specific = {
+        term for term in terms
+        if not any(other != term and term in other for other in terms)
+    }
+    terms = specific or terms
+    # Rank terms by specificity so rare, topic-bearing terms (e.g. "divorce")
+    # are matched before generic ones (e.g. "rights") in lexical ranking.
+    weights = {term: len(term) + (2 if term in specific else 0) for term in terms}
+    ordered = sorted(terms, key=lambda term: (-weights[term], term))
+    return " | ".join(ordered)
 
 def retrieve_evidence(
     query_vec: List[float],
@@ -217,6 +229,7 @@ def retrieve_evidence(
             SELECT chunk_id, row_number() OVER (ORDER BY relevance DESC) AS hit_rank
             FROM lexical_candidates
             WHERE chunk_rank = 1
+              AND relevance >= 1.6
             ORDER BY relevance DESC
             LIMIT 30
         ),
@@ -246,9 +259,9 @@ def retrieve_evidence(
         candidate_scores AS (
             SELECT chunk_id, 1.0 / (60 + hit_rank) AS score FROM vector_hits
             UNION ALL
-            SELECT chunk_id, 1.0 / (60 + hit_rank) AS score FROM lexical_hits
+            SELECT chunk_id, 2.0 / (60 + hit_rank) AS score FROM lexical_hits
             UNION ALL
-            SELECT chunk_id, 1.0 / (60 + hit_rank) AS score FROM title_hits
+            SELECT chunk_id, 1.5 / (60 + hit_rank) AS score FROM title_hits
         ),
         ranked_chunks AS (
             SELECT chunk_id, SUM(score) AS fusion_score
@@ -287,21 +300,28 @@ def retrieve_evidence(
             LEFT JOIN document_versions dv ON dv.id = p.document_version_id
             LEFT JOIN documents d ON d.id = dv.document_id
             WHERE r.provision_rank = 1
+        ),
+        selected_evidence AS (
+            SELECT r.chunk_id, r.jurisdiction_priority, r.jurisdiction_rank,
+                   row_number() OVER (
+                       ORDER BY r.jurisdiction_priority, r.fusion_score DESC
+                   ) AS overall_rank
+            FROM jurisdiction_ranked r
+            WHERE r.jurisdiction_rank <=
+                CASE WHEN r.jurisdiction_priority IN (0, 1) THEN 2 ELSE 1 END
         )
         SELECT p.provision_id, p.heading, p.text, c.chunk_text,
                1 - (c.embedding_reduced <=> %s::vector) AS similarity,
                d.title, dv.source_url, ls.institution, dv.publication_date,
                dv.effective_period, d.status, dv.status, dv.under_review,
                dv.retrieved_at, d.federal, d.territorial_extent
-        FROM jurisdiction_ranked r
+        FROM selected_evidence r
         JOIN chunks c ON c.id = r.chunk_id
         JOIN provisions p ON p.id = c.provision_id
         LEFT JOIN document_versions dv ON dv.id = p.document_version_id
         LEFT JOIN documents d ON d.id = dv.document_id
         LEFT JOIN legal_sources ls ON ls.id = d.source_id
-        WHERE r.jurisdiction_rank <=
-            CASE WHEN r.jurisdiction_priority IN (0, 1) THEN 2 ELSE 1 END
-        ORDER BY r.jurisdiction_priority, r.fusion_score DESC, similarity DESC
+        ORDER BY r.overall_rank
         LIMIT %s;
     """
     conn = get_db_conn()
@@ -360,6 +380,17 @@ def retrieve_evidence(
             "retrieved_at": retrieved_at,
         })
     return evidence[:top_k]
+
+
+def _has_jurisdiction_evidence(evidence: List[dict], jurisdiction: Optional[str]) -> bool:
+    """True when at least one evidence item belongs to the selected jurisdiction."""
+    if not jurisdiction:
+        return True
+    for item in evidence:
+        extent = (item.get("territorial_extent") or "").casefold()
+        if extent and extent == jurisdiction.casefold():
+            return True
+    return False
 
 def build_system_prompt(evidence: List[dict], jurisdiction: Optional[str] = None) -> str:
     parts = [
@@ -422,8 +453,26 @@ def ask(request: AskRequest):
     if not evidence:
         raise HTTPException(status_code=404, detail="No relevant evidence found")
 
+    # 2b. When the selected jurisdiction contributed no evidence, retry without
+    # the jurisdiction preference so broadly applicable federal sources (e.g.
+    # personal-law statutes) can still answer the question.
+    jurisdiction_fallback = False
+    if jurisdiction and not _has_jurisdiction_evidence(evidence, jurisdiction):
+        fallback_evidence = retrieve_evidence(query_vec, request.top_k, request.question, None)
+        if fallback_evidence:
+            evidence = fallback_evidence
+            jurisdiction_fallback = True
+
     # 3. Build messages for Paranine chat
     system_prompt = build_system_prompt(evidence, jurisdiction)
+    if jurisdiction_fallback:
+        system_prompt += (
+            f"\nNote: no evidence from {jurisdiction} was retrieved for this question. "
+            "The evidence below is from other jurisdictions (typically federal law that "
+            "applies across Pakistan). State clearly that no jurisdiction-specific "
+            f"{jurisdiction} source was found and that the answer relies on the "
+            "broader sources shown."
+        )
     messages = [
         {"role": "system", "content": system_prompt},
         {
