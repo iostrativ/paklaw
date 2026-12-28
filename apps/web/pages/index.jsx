@@ -529,9 +529,8 @@ function SplashOverlay({ onDone }) {
       aria-label="Made with Paranine"
     >
       <div className="splash-content">
-        <span className="splash-mark" aria-hidden="true">
-          <Icon name="scale" size={44} />
-        </span>
+        <img className="splash-pakrights-logo" src="/pakrights-logo.png" alt="PakRights" />
+        <img className="splash-paranine-logo" src="/paranine-logo.png" alt="Paranine" />
         <p className="splash-title">Made with <strong>Paranine</strong></p>
       </div>
     </div>
@@ -894,8 +893,7 @@ export default function Home() {
         <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="Conversation sidebar">
           <div className="sidebar-header">
             <a className="brand sidebar-brand" href="/" aria-label="PakRights - Know your rights!" onClick={(event) => { event.preventDefault(); startNewQuestion(); }}>
-              <span className="brand-mark"><Icon name="scale" size={23} /></span>
-              <span className="brand-copy"><strong>PakRights</strong><small>Know your rights!</small></span>
+              <img className="sidebar-logo" src="/pakrights-logo.png" alt="PakRights - Know your rights!" />
             </a>
             <button className="icon-button sidebar-close" type="button" onClick={() => setSidebarOpen(false)} aria-label="Close sidebar">
               <Icon name="x" size={17} />
@@ -981,7 +979,7 @@ export default function Home() {
               <Icon name={sidebarOpen ? 'x' : 'menu'} size={19} />
             </button>
             <a className="brand topbar-brand" href="/" aria-label="PakRights - Know your rights!" onClick={(event) => { event.preventDefault(); startNewQuestion(); }}>
-              <span className="brand-mark"><Icon name="scale" size={23} /></span>
+              <img className="brand-logo" src="/pakrights-logo.png" alt="" />
               <span className="brand-copy"><strong>PakRights</strong><small>Know your rights!</small></span>
             </a>
             <nav className="topbar-nav" aria-label="Main navigation">

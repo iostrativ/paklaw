@@ -3057,3 +3057,33 @@ html[data-theme-wipe="rtl"]::view-transition-new(root) {
     animation: none;
   }
 }
+
+/* Brand and splash logos */
+.brand-logo {
+  width: 32px;
+  height: 34px;
+  flex: 0 0 auto;
+  object-fit: contain;
+}
+
+.sidebar-logo {
+  width: 150px;
+  height: auto;
+  object-fit: contain;
+}
+
+.sidebar .brand {
+  margin: 0 4px 27px;
+}
+
+.splash-pakrights-logo {
+  width: 220px;
+  height: auto;
+  object-fit: contain;
+}
+
+.splash-paranine-logo {
+  width: 110px;
+  height: auto;
+  object-fit: contain;
+}
