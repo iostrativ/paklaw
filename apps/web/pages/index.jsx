@@ -15,13 +15,11 @@ const EXAMPLE_QUESTIONS = [
 ];
 
 const JURISDICTIONS = [
+  'Federal',
   'Punjab',
   'Sindh',
   'Khyber Pakhtunkhwa',
   'Balochistan',
-  'Islamabad Capital Territory',
-  'Azad Jammu and Kashmir',
-  'Gilgit-Baltistan',
 ];
 
 const TOPIC_CARDS = [
@@ -997,7 +995,7 @@ export default function Home() {
               </div>
               <div className="scope-note">
                 <Icon name="shield" size={16} />
-                <p>Federal laws are indexed. Punjab Code documents are being added and checked; other provincial laws are not yet indexed. Answers will identify when jurisdiction-specific sources are unavailable.</p>
+                <p>Federal, Punjab, Sindh, Khyber Pakhtunkhwa, and Balochistan laws are indexed. Answers will identify when jurisdiction-specific sources are unavailable.</p>
               </div>
             </section>
             <p className="welcome-disclaimer"><Icon name="info" size={15} />{DISCLAIMER}</p>

@@ -64,13 +64,11 @@ class AskRequest(BaseModel):
 
 
 JURISDICTIONS = {
+    "Federal",
     "Punjab",
     "Sindh",
     "Khyber Pakhtunkhwa",
     "Balochistan",
-    "Islamabad Capital Territory",
-    "Azad Jammu and Kashmir",
-    "Gilgit-Baltistan",
 }
 
 class SourceResult(BaseModel):
@@ -316,8 +314,8 @@ def retrieve_evidence(
                     query_vec, query_vec,
                     lexical_query(question),
                     query_vec, query_vec, title_match_patterns(question),
-                    jurisdiction or "",
-                    f"%{jurisdiction}%" if jurisdiction else "",
+                    "" if jurisdiction == "Federal" else jurisdiction or "",
+                    f"%{jurisdiction}%" if jurisdiction and jurisdiction != "Federal" else "",
                     query_vec,
                     max(top_k, 1),
                 ),
