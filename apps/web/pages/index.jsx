@@ -503,12 +503,17 @@ function isStoredConversation(conversation) {
     && conversation.turns.every(isStoredTurn);
 }
 
-const SPLASH_SESSION_KEY = 'paklaw-splash-seen-v1';
+const SPLASH_SESSION_KEY = 'paklaw-splash-shown-v1';
 
 function SplashOverlay({ onDone }) {
   const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
+    try {
+      window.sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
+    } catch {
+      // Storage unavailable; splash still plays for this load.
+    }
     const leaveTimer = window.setTimeout(() => setLeaving(true), 1800);
     const doneTimer = window.setTimeout(onDone, 2700);
     return () => {
@@ -553,19 +558,16 @@ export default function Home() {
   const [splashMounted, setSplashMounted] = useState(false);
 
   useEffect(() => {
-    // Decide splash visibility only on the client to avoid SSR hydration
-    // mismatch (sessionStorage is unavailable during server render).
-    let seen = false;
-    try {
-      seen = window.sessionStorage.getItem(SPLASH_SESSION_KEY) === '1';
-    } catch {
-      seen = false;
-    }
-    if (seen) {
+    // Show the splash on every full page load. Decide on the client only to
+    // avoid SSR hydration mismatch (sessionStorage is unavailable on the
+    // server). Skip when the page was restored from the back/forward cache.
+    const navigation = window.performance?.getEntriesByType?.('navigation')?.[0];
+    const fromBfcache = navigation?.type === 'back_forward';
+    if (fromBfcache) {
       setSplashDone(true);
-    } else {
-      setSplashMounted(true);
+      return;
     }
+    setSplashMounted(true);
   }, []);
   const latestTurnRef = useRef(null);
   const turnRefs = useRef({});
@@ -886,16 +888,7 @@ export default function Home() {
         <meta name="description" content="Understand Pakistani laws and your rights with clear explanations backed by cited legal sources." />
       </Head>
       {splashMounted && !splashDone && (
-        <SplashOverlay
-          onDone={() => {
-            try {
-              window.sessionStorage.setItem(SPLASH_SESSION_KEY, '1');
-            } catch {
-              // Storage unavailable; splash will simply show again next visit.
-            }
-            setSplashDone(true);
-          }}
-        />
+        <SplashOverlay onDone={() => setSplashDone(true)} />
       )}
       <div className="app-layout">
         <aside className={`sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="Conversation sidebar">
